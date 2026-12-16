@@ -1,0 +1,1430 @@
+import AppKit
+import Combine
+import CryptoKit
+import CSQLite
+import Foundation
+import PDFKit
+import Vision
+
+enum ReviewStatus: String, Codable, CaseIterable {
+    case suggested
+    case confirmed
+    case missing
+    case conflict
+    case unreadable
+    case rejected
+    case processing
+    case ready
+}
+
+struct Evidence: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    var kind: String = "document"
+    var documentID: String?
+    var filename: String
+    var version: Int?
+    var location: String
+    var quote: String
+}
+
+struct FieldCandidate: Codable, Equatable, Identifiable {
+    var id: String = UUID().uuidString
+    var value: String
+    var evidence: Evidence
+}
+
+struct TenderField: Codable, Equatable, Identifiable {
+    var id: String
+    var key: String
+    var label: String
+    var dataType: String
+    var instruction: String
+    var value: String?
+    var status: ReviewStatus
+    var source: Evidence?
+    var candidates: [FieldCandidate]
+    var isLocked: Bool = false
+    var autoUpdate: Bool = false
+}
+
+struct FieldHistory: Codable, Equatable, Identifiable {
+    var id: String
+    var value: String?
+    var status: ReviewStatus
+    var source: Evidence?
+    var changedAt: String
+}
+
+struct TenderMaterial: Codable, Equatable, Identifiable {
+    var id: String
+    var tenderID: String
+    var lot: String?
+    var position: String?
+    var name: String
+    var specification: String
+    var quantity: String?
+    var unit: String?
+    var unitCost: Decimal?
+    var currency: String?
+    var vatRate: Decimal?
+    var status: ReviewStatus
+    var source: Evidence?
+}
+
+struct MaterialCandidate: Codable, Equatable {
+    var lot: String?
+    var position: String?
+    var name: String
+    var specification: String
+    var quantity: String?
+    var unit: String?
+    var location: String
+    var quote: String
+}
+
+struct TenderRequirement: Codable, Equatable, Identifiable {
+    var id: String
+    var tenderID: String
+    var lot: String?
+    var title: String
+    var mandatory: Bool
+    var status: ReviewStatus
+    var source: Evidence
+}
+
+struct RequirementCandidate: Codable, Equatable {
+    var lot: String?
+    var title: String
+    var location: String
+    var quote: String
+}
+
+struct TenderRecord: Codable, Equatable, Identifiable {
+    var id: String
+    var title: String
+    var organization: String
+    var status: String
+    var dueDate: String?
+    var updatedAt: String
+}
+
+struct DocumentRecord: Codable, Equatable, Identifiable {
+    var id: String
+    var tenderID: String
+    var filename: String
+    var relativePath: String
+    var contentHash: String
+    var version: Int
+    var documentType: String
+    var status: ReviewStatus
+    var error: String?
+}
+
+struct SourcePage: Codable, Equatable, Identifiable {
+    var id: String { "\(locationType):\(location)" }
+    var locationType: String
+    var location: String
+    var text: String
+    var warnings: [String] = []
+}
+
+struct FieldSuggestion: Codable, Equatable {
+    var key: String
+    var documentID: String
+    var pages: [SourcePage]
+    var candidates: [SuggestionCandidate]
+}
+
+struct SuggestionCandidate: Codable, Equatable {
+    var value: String
+    var location: String
+    var quote: String
+}
+
+struct ChatCitation: Codable, Equatable {
+    var documentID: String
+    var location: String
+    var quote: String
+}
+
+struct ChatAnswer: Codable, Equatable {
+    var answer: String
+    var citations: [ChatCitation]
+}
+
+struct PriceItem: Codable, Equatable, Identifiable {
+    var id: String
+    var supplier: String
+    var code: String
+    var name: String
+    var specification: String
+    var unit: String
+    var currency: String
+    var unitPrice: Decimal
+    var validUntil: String?
+    var version: Int
+}
+
+struct PriceMatch: Equatable {
+    var selected: PriceItem?
+    var candidates: [PriceItem]
+}
+
+enum TenderError: LocalizedError {
+    case database(String)
+    case unreadable(String)
+    case modelUnavailable(String)
+    case invalidModel(String)
+    case invalidInput(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .database(let message), .unreadable(let message),
+             .modelUnavailable(let message), .invalidModel(let message),
+             .invalidInput(let message):
+            return message
+        }
+    }
+
+}
+
+enum AppPaths {
+    static var root: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/KonkursuAI", isDirectory: true)
+    }
+
+    static var documents: URL { root.appendingPathComponent("Sources", isDirectory: true) }
+    static var models: URL { root.appendingPathComponent("Models", isDirectory: true) }
+    static var logs: URL { root.appendingPathComponent("Logs", isDirectory: true) }
+    static var database: URL { root.appendingPathComponent("konkursai.sqlite3") }
+
+    static func prepare() throws {
+        for directory in [root, documents, models, logs] {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+        }
+    }
+}
+
+@MainActor
+final class TenderStore: ObservableObject {
+    @Published private(set) var tenders: [TenderRecord] = []
+    @Published private(set) var fields: [TenderField] = []
+    @Published private(set) var documents: [DocumentRecord] = []
+    @Published private(set) var materials: [TenderMaterial] = []
+    @Published private(set) var requirements: [TenderRequirement] = []
+    @Published private(set) var selectedTenderID: String?
+    @Published private(set) var selectedSource: Evidence?
+    @Published private(set) var errorMessage: String?
+
+    private var database: OpaquePointer?
+
+    init(databaseURL: URL = AppPaths.database) throws {
+        try AppPaths.prepare()
+        try openDatabase(at: databaseURL)
+        try migrate()
+        try reload()
+    }
+
+    deinit {
+        sqlite3_close(database)
+    }
+
+    private func openDatabase(at url: URL = AppPaths.database) throws {
+        guard sqlite3_open_v2(
+            url.path,
+            &database,
+            SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX,
+            nil
+        ) == SQLITE_OK else {
+            throw TenderError.database("Nepavyko atverti vietinės duomenų bazės.")
+        }
+    }
+
+    func selectTender(_ id: String?) {
+        selectedTenderID = id
+        selectedSource = nil
+        do {
+            try reload()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func selectSource(_ evidence: Evidence?) {
+        selectedSource = evidence
+    }
+
+    @discardableResult
+    func createTender(title: String, organization: String = "") throws -> String {
+        let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw TenderError.invalidInput("Įrašykite konkurso pavadinimą.") }
+        let id = UUID().uuidString
+        let now = ISO8601DateFormatter().string(from: Date())
+        try execute(
+            """
+            INSERT INTO tenders(id,title,organization,status,created_at,updated_at)
+            VALUES(\(literal(id)),\(literal(cleaned)),\(literal(organization)), 'Rengiama',\(literal(now)),\(literal(now)));
+            """
+        )
+        for field in Self.defaultFields {
+            try saveField(field, tenderID: id)
+        }
+        try reload()
+        selectedTenderID = id
+        try reload()
+        return id
+    }
+
+    func importDocument(
+        tenderID: String,
+        sourceURL: URL,
+        pages: [SourcePage] = [],
+        status: ReviewStatus = .processing,
+        error: String? = nil
+    ) throws -> DocumentRecord {
+        let content = try Data(contentsOf: sourceURL, options: [.mappedIfSafe])
+        let hash = SHA256.hash(data: content).map { String(format: "%02x", $0) }.joined()
+        if let duplicate = try document(tenderID: tenderID, hash: hash) {
+            return duplicate
+        }
+        let version = try nextDocumentVersion(tenderID: tenderID, filename: sourceURL.lastPathComponent)
+        let safeName = "\(UUID().uuidString)-\(sourceURL.lastPathComponent)"
+        let destination = AppPaths.documents.appendingPathComponent(safeName)
+        try FileManager.default.copyItem(at: sourceURL, to: destination)
+        let relativePath = "Sources/\(safeName)"
+        let id = UUID().uuidString
+        let doc = DocumentRecord(
+            id: id,
+            tenderID: tenderID,
+            filename: sourceURL.lastPathComponent,
+            relativePath: relativePath,
+            contentHash: hash,
+            version: version,
+            documentType: sourceURL.pathExtension.lowercased(),
+            status: status,
+            error: error
+        )
+        do {
+            try execute("BEGIN IMMEDIATE;")
+            let encodedPages = try JSONEncoder().encode(pages)
+            try execute(
+                """
+                INSERT INTO documents(id,tender_id,filename,relative_path,content_hash,version,document_type,status,error,pages_json,created_at)
+                VALUES(\(literal(id)),\(literal(tenderID)),\(literal(doc.filename)),\(literal(relativePath)),
+                \(literal(hash)),\(version),\(literal(doc.documentType)),\(literal(status.rawValue)),
+                \(nullableLiteral(error)),\(literal(String(decoding: encodedPages, as: UTF8.self))),
+                \(literal(ISO8601DateFormatter().string(from: Date()))));
+                """
+            )
+            let combinedText = pages.map(\.text).joined(separator: "\n")
+            try execute(
+                """
+                INSERT INTO document_text(document_id,tender_id,content)
+                VALUES(\(literal(id)),\(literal(tenderID)),\(literal(combinedText)));
+                """
+            )
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        try execute("UPDATE tenders SET updated_at=\(literal(now())) WHERE id=\(literal(tenderID));")
+        try reload()
+        return doc
+    }
+
+    func retryDocument(_ id: String) throws {
+        try execute(
+            """
+            UPDATE documents SET status='processing', error=NULL
+            WHERE id=\(literal(id)) AND status IN ('unreadable','missing');
+            """
+        )
+        try reload()
+    }
+
+    func updateDocumentContent(_ id: String, pages: [SourcePage]) throws {
+        let encodedPages = try JSONEncoder().encode(pages)
+        let text = pages.map(\.text).joined(separator: "\n")
+        try execute(
+            """
+            UPDATE documents SET pages_json=\(literal(String(decoding: encodedPages, as: UTF8.self))),
+                status='ready',error=NULL WHERE id=\(literal(id));
+            UPDATE document_text SET content=\(literal(text)) WHERE document_id=\(literal(id));
+            """
+        )
+        try reload()
+    }
+
+    func documentsNeedingProcessing() -> [DocumentRecord] {
+        documents.filter { $0.status == .processing }
+    }
+
+    func document(id: String) -> DocumentRecord? {
+        documents.first(where: { $0.id == id })
+    }
+
+    func fields(forTenderID tenderID: String) throws -> [TenderField] {
+        try fields(for: tenderID)
+    }
+
+    func materials(for tenderID: String) throws -> [TenderMaterial] {
+        try query(
+            """
+            SELECT id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json
+            FROM materials WHERE tender_id=\(literal(tenderID)) ORDER BY lot,position,name;
+            """
+        ).compactMap { row in
+            guard let id = row["id"], let name = row["name"] else { return nil }
+            let source = row["source_json"].flatMap {
+                try? JSONDecoder().decode(Evidence.self, from: Data($0.utf8))
+            }
+            return TenderMaterial(
+                id: id,
+                tenderID: tenderID,
+                lot: row["lot"],
+                position: row["position"],
+                name: name,
+                specification: row["specification"] ?? "",
+                quantity: row["quantity"],
+                unit: row["unit"],
+                unitCost: row["unit_price"].flatMap(CostCalculator.parseDecimal),
+                currency: row["currency"],
+                vatRate: row["vat_rate"].flatMap(CostCalculator.parseDecimal),
+                status: ReviewStatus(rawValue: row["status"] ?? "missing") ?? .missing,
+                source: source
+            )
+        }
+    }
+
+    func saveMaterials(_ items: [TenderMaterial]) throws {
+        guard let selectedTenderID else {
+            throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+        }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            for item in items {
+                let quantityIsValid: Bool
+                if let quantity = item.quantity {
+                    quantityIsValid = CostCalculator.parseDecimal(quantity).map { $0 > 0 } ?? false
+                } else {
+                    quantityIsValid = true
+                }
+                guard item.tenderID == selectedTenderID,
+                      !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      quantityIsValid,
+                      item.unitCost.map({ $0 >= 0 }) ?? true else {
+                    throw TenderError.invalidInput("Medžiagos eilutėje yra netinkamas konkursas, pavadinimas, kiekis arba kaina.")
+                }
+                let source = try item.source.map { try JSONEncoder().encode($0) }
+                try execute(
+                    """
+                    INSERT INTO materials(id,tender_id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json)
+                    VALUES(\(literal(item.id)),\(literal(item.tenderID)),\(nullableLiteral(item.lot)),
+                    \(nullableLiteral(item.position)),\(literal(item.name)),\(literal(item.specification)),
+                    \(nullableLiteral(item.quantity)),\(nullableLiteral(item.unit)),
+                    \(item.unitCost.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(nullableLiteral(item.currency)),
+                    \(item.vatRate.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(literal(item.status.rawValue)),\(literal(source.map { String(decoding: $0, as: UTF8.self) } ?? "{}")))
+                    ON CONFLICT(id) DO UPDATE SET lot=excluded.lot,position=excluded.position,
+                    name=excluded.name,specification=excluded.specification,quantity=excluded.quantity,
+                    unit=excluded.unit,unit_price=excluded.unit_price,currency=excluded.currency,
+                    vat_rate=excluded.vat_rate,status=excluded.status,source_json=excluded.source_json;
+                    """
+                )
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+        try reload()
+    }
+
+    func saveMaterialSuggestions(_ candidates: [MaterialCandidate], documentID: String) throws {
+        guard let selectedTenderID,
+              let document = try documents(for: selectedTenderID).first(where: { $0.id == documentID }),
+              document.status == .ready else { return }
+        let pages = try pages(for: documentID)
+        let existing = try materials(for: selectedTenderID)
+        let items = candidates.compactMap { candidate -> TenderMaterial? in
+            guard let page = pages.first(where: { $0.location == candidate.location }),
+                  !candidate.quote.isEmpty,
+                  page.text.contains(candidate.quote),
+                  !candidate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !existing.contains(where: {
+                      $0.name == candidate.name
+                          && $0.specification == candidate.specification
+                          && $0.source?.documentID == document.id
+                          && $0.source?.location == candidate.location
+                          && $0.source?.quote == candidate.quote
+                  }) else { return nil }
+            return TenderMaterial(
+                id: UUID().uuidString,
+                tenderID: selectedTenderID,
+                lot: candidate.lot,
+                position: candidate.position,
+                name: candidate.name,
+                specification: candidate.specification,
+                quantity: candidate.quantity.flatMap { raw in
+                    guard let value = CostCalculator.parseDecimal(raw), value > 0 else { return nil }
+                    return NSDecimalNumber(decimal: value).stringValue
+                },
+                unit: candidate.unit,
+                unitCost: nil,
+                currency: nil,
+                vatRate: nil,
+                status: .suggested,
+                source: Evidence(
+                    documentID: document.id,
+                    filename: document.filename,
+                    version: document.version,
+                    location: candidate.location,
+                    quote: candidate.quote
+                )
+            )
+        }
+        try saveMaterials(items)
+    }
+
+    func deleteMaterial(_ id: String) throws {
+        try execute("DELETE FROM materials WHERE id=\(literal(id));")
+        try reload()
+    }
+
+    func requirements(for tenderID: String) throws -> [TenderRequirement] {
+        try query(
+            """
+            SELECT id,lot,title,mandatory,status,source_json FROM requirements
+            WHERE tender_id=\(literal(tenderID)) ORDER BY created_at,title;
+            """
+        ).compactMap { row in
+            guard let id = row["id"], let title = row["title"], let sourceJSON = row["source_json"],
+                  let source = try? JSONDecoder().decode(Evidence.self, from: Data(sourceJSON.utf8)) else {
+                return nil
+            }
+            return TenderRequirement(
+                id: id,
+                tenderID: tenderID,
+                lot: row["lot"],
+                title: title,
+                mandatory: row["mandatory"] == "1",
+                status: ReviewStatus(rawValue: row["status"] ?? "suggested") ?? .suggested,
+                source: source
+            )
+        }
+    }
+
+    func saveRequirementSuggestions(_ candidates: [RequirementCandidate], documentID: String) throws {
+        guard let selectedTenderID,
+              let document = try documents(for: selectedTenderID).first(where: { $0.id == documentID }),
+              document.status == .ready else { return }
+        let pages = try pages(for: documentID)
+        let existing = try requirements(for: selectedTenderID)
+        var seen = Set(existing.map {
+            [$0.title, $0.source.documentID ?? "", $0.source.location, $0.source.quote].joined(separator: "\u{1f}")
+        })
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            for candidate in candidates {
+                let title = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                let sourceKey = [title, document.id, candidate.location, candidate.quote].joined(separator: "\u{1f}")
+                guard !title.isEmpty,
+                      let page = pages.first(where: { $0.location == candidate.location }),
+                      !candidate.quote.isEmpty,
+                      page.text.contains(candidate.quote),
+                      seen.insert(sourceKey).inserted else { continue }
+                let source = Evidence(
+                    documentID: document.id,
+                    filename: document.filename,
+                    version: document.version,
+                    location: candidate.location,
+                    quote: candidate.quote
+                )
+                try execute(
+                    """
+                    INSERT INTO requirements(id,tender_id,lot,title,mandatory,status,source_json,created_at)
+                    VALUES(\(literal(UUID().uuidString)),\(literal(selectedTenderID)),\(nullableLiteral(candidate.lot)),
+                    \(literal(title)),1,'suggested',
+                    \(literal(String(decoding: try JSONEncoder().encode(source), as: UTF8.self))),\(literal(now())));
+                    """
+                )
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+        try reload()
+    }
+
+    func markRequirementReviewed(_ requirement: TenderRequirement, reviewed: Bool) throws {
+        guard requirement.tenderID == selectedTenderID else {
+            throw TenderError.invalidInput("Reikalavimas nepriklauso pasirinktam konkursui.")
+        }
+        try execute(
+            """
+            UPDATE requirements SET status=\(literal(reviewed ? ReviewStatus.confirmed.rawValue : ReviewStatus.suggested.rawValue))
+            WHERE id=\(literal(requirement.id)) AND tender_id=\(literal(requirement.tenderID));
+            """
+        )
+        try reload()
+    }
+
+    func documentRecord(id: String) throws -> DocumentRecord? {
+        guard let row = try query("SELECT tender_id FROM documents WHERE id=\(literal(id)) LIMIT 1;").first,
+              let tenderID = row["tender_id"] else { return nil }
+        return try documents(for: tenderID).first(where: { $0.id == id })
+    }
+
+    func allDocumentsNeedingProcessing() throws -> [DocumentRecord] {
+        let rows = try query("SELECT id FROM documents WHERE status='processing';")
+        return try rows.compactMap { row in
+            guard let id = row["id"] else { return nil }
+            return try documentRecord(id: id)
+        }
+    }
+
+    func setDocumentStatus(_ id: String, status: ReviewStatus, error: String? = nil) throws {
+        try execute(
+            """
+            UPDATE documents SET status=\(literal(status.rawValue)),error=\(nullableLiteral(error))
+            WHERE id=\(literal(id));
+            """
+        )
+        try reload()
+    }
+
+    func updateField(
+        _ field: TenderField,
+        value: String?,
+        status: ReviewStatus,
+        source: Evidence? = nil,
+        clearSource: Bool = false,
+        candidates: [FieldCandidate]? = nil
+    ) throws {
+        if let value, !Self.isValid(value: value, dataType: field.dataType) {
+            throw TenderError.invalidInput("Reikšmė neatitinka lauko duomenų tipo „\(field.dataType)“.")
+        }
+        var updated = field
+        updated.value = value
+        updated.status = status
+        if clearSource { updated.source = nil }
+        else if let source { updated.source = source }
+        if let candidates { updated.candidates = candidates }
+        guard let selectedTenderID else {
+            throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+        }
+        try saveField(updated, tenderID: selectedTenderID)
+        try reload()
+    }
+
+    func updateInstruction(_ field: TenderField, instruction: String, dataType: String) throws {
+        var updated = field
+        updated.instruction = instruction
+        updated.dataType = dataType
+        guard let selectedTenderID else {
+            throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+        }
+        try saveField(updated, tenderID: selectedTenderID)
+        try reload()
+    }
+
+    @discardableResult
+    func createField(label: String, dataType: String, instruction: String) throws -> TenderField {
+        guard let selectedTenderID else {
+            throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+        }
+        let cleanedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedLabel.isEmpty else { throw TenderError.invalidInput("Įrašykite lauko pavadinimą.") }
+        let key = cleanedLabel
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .lowercased()
+            .map { $0.isLetter || $0.isNumber ? $0 : "_" }
+            .reduce(into: "") { result, character in
+                if character != "_" || !result.hasSuffix("_") { result.append(character) }
+            }
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        guard !key.isEmpty else { throw TenderError.invalidInput("Lauko pavadinime nėra tinkamų simbolių.") }
+        guard try fields(for: selectedTenderID).allSatisfy({ $0.key != key }) else {
+            throw TenderError.invalidInput("Laukas tokiu pavadinimu jau yra.")
+        }
+        let field = TenderField(
+            id: UUID().uuidString,
+            key: key,
+            label: cleanedLabel,
+            dataType: dataType.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Tekstas" : dataType,
+            instruction: instruction,
+            value: nil,
+            status: .missing,
+            source: nil,
+            candidates: []
+        )
+        try saveField(field, tenderID: selectedTenderID)
+        try reload()
+        return field
+    }
+
+    func setFieldLock(_ field: TenderField, locked: Bool) throws {
+        var updated = field
+        updated.isLocked = locked
+        guard let selectedTenderID else {
+            throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+        }
+        try saveField(updated, tenderID: selectedTenderID)
+        try reload()
+    }
+
+    func setFieldAutoUpdate(_ field: TenderField, enabled: Bool) throws {
+        var updated = field
+        updated.autoUpdate = enabled
+        guard let selectedTenderID else {
+            throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+        }
+        try saveField(updated, tenderID: selectedTenderID)
+        try reload()
+    }
+
+    func fieldHistory(for fieldKey: String, tenderID: String) throws -> [FieldHistory] {
+        try query(
+            """
+            SELECT id,value,status,source_json,changed_at FROM field_history
+            WHERE tender_id=\(literal(tenderID)) AND field_key=\(literal(fieldKey))
+            ORDER BY changed_at DESC;
+            """
+        ).compactMap { row in
+            guard let id = row["id"], let changedAt = row["changed_at"] else { return nil }
+            let source = row["source_json"].flatMap {
+                try? JSONDecoder().decode(Evidence.self, from: Data($0.utf8))
+            }
+            return FieldHistory(
+                id: id,
+                value: row["value"],
+                status: ReviewStatus(rawValue: row["status"] ?? "missing") ?? .missing,
+                source: source,
+                changedAt: changedAt
+            )
+        }
+    }
+
+    func acceptCandidate(_ field: TenderField, candidate: FieldCandidate) throws {
+        try updateField(
+            field,
+            value: candidate.value,
+            status: .confirmed,
+            source: candidate.evidence
+        )
+    }
+
+    func rejectCandidate(_ field: TenderField) throws {
+        try updateField(
+            field,
+            value: nil,
+            status: .rejected,
+            clearSource: true,
+            candidates: []
+        )
+    }
+
+    func confirmManualValue(_ field: TenderField, value: String) throws {
+        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { throw TenderError.invalidInput("Tuščios reikšmės patvirtinti negalima.") }
+        guard Self.isValid(value: cleaned, dataType: field.dataType) else {
+            throw TenderError.invalidInput("Reikšmė neatitinka lauko duomenų tipo „\(field.dataType)“.")
+        }
+        try updateField(
+            field,
+            value: cleaned,
+            status: .confirmed,
+            source: Evidence(
+                kind: "manual",
+                documentID: nil,
+                filename: "Naudotojo įrašas",
+                version: nil,
+                location: "Rankiniu būdu",
+                quote: "Reikšmę įvedė ir patvirtino naudotojas."
+            )
+        )
+    }
+
+    func saveSuggestions(_ suggestions: [FieldSuggestion], tenderID: String) throws {
+        let existing = try fields(for: tenderID)
+        for suggestion in suggestions {
+            guard
+                let document = try documents(for: tenderID).first(where: { $0.id == suggestion.documentID }),
+                document.status == .ready
+            else { continue }
+            guard let field = existing.first(where: { $0.key == suggestion.key }) else { continue }
+            let candidates = suggestion.candidates.filter { candidate in
+                guard
+                    let page = suggestion.pages.first(where: { $0.location == candidate.location }),
+                    !candidate.quote.isEmpty,
+                    !candidate.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    Self.isValid(value: candidate.value, dataType: field.dataType),
+                    page.text.contains(candidate.quote)
+                else {
+                    return false
+                }
+                return true
+            }.map { candidate in
+                FieldCandidate(
+                    value: candidate.value,
+                    evidence: Evidence(
+                        documentID: document.id,
+                        filename: document.filename,
+                        version: document.version,
+                        location: candidate.location,
+                        quote: candidate.quote
+                    )
+                )
+            }
+            guard !candidates.isEmpty else { continue }
+
+            var updated = field
+            if field.status == .confirmed || field.isLocked {
+                updated.candidates = candidates.filter { $0.value != field.value }
+            } else if field.status == .conflict {
+                var merged = field.candidates
+                for candidate in candidates where !merged.contains(where: {
+                    $0.value == candidate.value
+                        && $0.evidence.documentID == candidate.evidence.documentID
+                        && $0.evidence.location == candidate.evidence.location
+                        && $0.evidence.quote == candidate.evidence.quote
+                }) {
+                    merged.append(candidate)
+                }
+                updated.value = nil
+                updated.status = .conflict
+                updated.candidates = merged
+            } else if Set(candidates.map(\.value)).count > 1 {
+                updated.value = nil
+                updated.status = .conflict
+                updated.candidates = candidates
+            } else if field.value != nil, field.value != candidates[0].value, field.autoUpdate {
+                updated.value = candidates[0].value
+                updated.status = .suggested
+                updated.source = candidates[0].evidence
+                updated.candidates = candidates
+            } else if field.value != nil, field.value != candidates[0].value {
+                updated.value = nil
+                updated.status = .conflict
+                updated.candidates = (field.source.map {
+                    [FieldCandidate(value: field.value!, evidence: $0)]
+                } ?? []) + candidates
+            } else {
+                updated.value = candidates[0].value
+                updated.status = .suggested
+                updated.source = candidates[0].evidence
+                updated.candidates = candidates
+            }
+            try saveField(updated, tenderID: tenderID)
+        }
+        try reload()
+    }
+
+    func pages(for documentID: String) throws -> [SourcePage] {
+        let rows = try query("SELECT pages_json FROM documents WHERE id=\(literal(documentID)) LIMIT 1;")
+        guard let json = rows.first?["pages_json"] else { return [] }
+        return try JSONDecoder().decode([SourcePage].self, from: Data(json.utf8))
+    }
+
+    func search(_ query: String, tenderID: String) throws -> [(DocumentRecord, SourcePage)] {
+        let cleaned = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return [] }
+        let words = cleaned.split(whereSeparator: \.isWhitespace).map(String.init)
+        let documents = try documents(for: tenderID)
+        var results: [(DocumentRecord, SourcePage)] = []
+        for document in documents {
+            for page in try pages(for: document.id) {
+                let haystack = page.text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+                if words.allSatisfy({ haystack.contains($0.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)) }) {
+                    results.append((document, page))
+                }
+            }
+        }
+        return results
+    }
+
+    func saveSetting(key: String, value: String) throws {
+        try execute(
+            """
+            INSERT INTO settings(key,value) VALUES(\(literal(key)),\(literal(value)))
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+            """
+        )
+    }
+
+    func setting(key: String) throws -> String? {
+        try query("SELECT value FROM settings WHERE key=\(literal(key)) LIMIT 1;").first?["value"]
+    }
+
+    func loadPriceList(_ items: [PriceItem]) throws {
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            for item in items {
+                try execute(
+                    """
+                    INSERT INTO price_items(id,supplier,code,name,specification,unit,currency,unit_price,valid_until,version)
+                    VALUES(\(literal(item.id)),\(literal(item.supplier)),\(literal(item.code)),\(literal(item.name)),
+                    \(literal(item.specification)),\(literal(item.unit)),\(literal(item.currency)),
+                    \(literal(NSDecimalNumber(decimal: item.unitPrice).stringValue)),\(nullableLiteral(item.validUntil)),\(item.version));
+                    """
+                )
+            }
+            try execute("COMMIT;")
+        } catch {
+            try? execute("ROLLBACK;")
+            throw error
+        }
+    }
+
+    func exactPriceMatch(
+        name: String,
+        specification: String,
+        unit: String,
+        currency: String,
+        date: String
+    ) throws -> PriceMatch {
+        let normalizedName = Self.normalize(name)
+        let normalizedSpecification = Self.normalize(specification)
+        let rows = try query(
+            """
+            SELECT id,supplier,code,name,specification,unit,currency,unit_price,valid_until,version
+            FROM price_items WHERE lower(trim(unit))=lower(trim(\(literal(unit))))
+            AND upper(trim(currency))=upper(trim(\(literal(currency))))
+            AND (valid_until IS NULL OR valid_until >= \(literal(date)));
+            """
+        )
+        let candidates = rows.compactMap { row -> PriceItem? in
+            guard
+                let id = row["id"], let supplier = row["supplier"], let code = row["code"],
+                let itemName = row["name"], let itemSpecification = row["specification"],
+                let itemUnit = row["unit"], let itemCurrency = row["currency"],
+                let rawPrice = row["unit_price"], let price = Decimal(string: rawPrice)
+            else { return nil }
+            return PriceItem(
+                id: id,
+                supplier: supplier,
+                code: code,
+                name: itemName,
+                specification: itemSpecification,
+                unit: itemUnit,
+                currency: itemCurrency,
+                unitPrice: price,
+                validUntil: row["valid_until"],
+                version: Int(row["version"] ?? "1") ?? 1
+            )
+        }.filter {
+            Self.normalize($0.name) == normalizedName
+                && Self.normalize($0.specification) == normalizedSpecification
+        }
+        return PriceMatch(selected: candidates.count == 1 ? candidates[0] : nil, candidates: candidates)
+    }
+
+    func backup(to destination: URL) throws {
+        try execute("PRAGMA wal_checkpoint(FULL);")
+        let manager = FileManager.default
+        let staging = manager.temporaryDirectory.appendingPathComponent("KonkursuAI-\(UUID().uuidString)", isDirectory: true)
+        let bundle = staging.appendingPathComponent("KonkursuAI", isDirectory: true)
+        try manager.createDirectory(at: bundle, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: staging) }
+        try manager.copyItem(at: AppPaths.database, to: bundle.appendingPathComponent("konkursai.sqlite3"))
+        try manager.copyItem(at: AppPaths.documents, to: bundle.appendingPathComponent("Sources", isDirectory: true))
+        try runDitto(["-c", "-k", "--sequesterRsrc", "--keepParent", bundle.path, destination.path])
+    }
+
+    func restore(from backup: URL) throws {
+        let manager = FileManager.default
+        let staging = manager.temporaryDirectory.appendingPathComponent("KonkursuAI-restore-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: staging) }
+        try runDitto(["-x", "-k", "--sequesterRsrc", backup.path, staging.path])
+        let restoredBundle = staging.appendingPathComponent("KonkursuAI", isDirectory: true)
+        let restoredDatabase = restoredBundle.appendingPathComponent("konkursai.sqlite3")
+        let restoredSources = restoredBundle.appendingPathComponent("Sources", isDirectory: true)
+        guard manager.fileExists(atPath: restoredDatabase.path), manager.fileExists(atPath: restoredSources.path) else {
+            throw TenderError.database("Atsarginėje kopijoje trūksta duomenų bazės arba dokumentų aplanko.")
+        }
+        try Self.validateBackup(database: restoredDatabase, bundle: restoredBundle, manager: manager)
+
+        try execute("PRAGMA wal_checkpoint(FULL);")
+        let safetyCopy = staging.appendingPathComponent("previous", isDirectory: true)
+        try manager.createDirectory(at: safetyCopy, withIntermediateDirectories: true)
+        try manager.copyItem(at: AppPaths.database, to: safetyCopy.appendingPathComponent("konkursai.sqlite3"))
+        try manager.copyItem(at: AppPaths.documents, to: safetyCopy.appendingPathComponent("Sources", isDirectory: true))
+        guard let handle = database, sqlite3_close(handle) == SQLITE_OK else {
+            throw TenderError.database("Prieš atkūrimą nepavyko uždaryti duomenų bazės.")
+        }
+        database = nil
+        do {
+            try replaceData(database: restoredDatabase, sources: restoredSources, with: manager)
+            try openDatabase()
+            try migrate()
+            try reload()
+        } catch {
+            sqlite3_close(database)
+            database = nil
+            do {
+                try replaceData(
+                    database: safetyCopy.appendingPathComponent("konkursai.sqlite3"),
+                    sources: safetyCopy.appendingPathComponent("Sources", isDirectory: true),
+                    with: manager
+                )
+                try openDatabase()
+                try migrate()
+                try reload()
+            } catch {
+                throw TenderError.database(
+                    "Atkurti atsarginę kopiją nepavyko. Taip pat nepavyko automatiškai grąžinti ankstesnės saugyklos: \(error.localizedDescription)"
+                )
+            }
+            throw error
+        }
+    }
+
+    func documentURL(_ document: DocumentRecord) -> URL {
+        AppPaths.root.appendingPathComponent(document.relativePath)
+    }
+
+    func createTask(tenderID: String, title: String, requirementID: String?) throws {
+        let dedupeKey = "\(tenderID):\(requirementID ?? Self.normalize(title))"
+        try execute(
+            """
+            INSERT OR IGNORE INTO tasks(id,tender_id,requirement_id,title,status,dedupe_key,created_at)
+            VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(nullableLiteral(requirementID)),
+            \(literal(title)), 'Atvira',\(literal(dedupeKey)),\(literal(now())));
+            """
+        )
+    }
+
+    func setError(_ error: Error) {
+        errorMessage = error.localizedDescription
+    }
+
+    func clearError() {
+        errorMessage = nil
+    }
+
+    private static let defaultFields: [TenderField] = [
+        TenderField(id: "pirkimo_pavadinimas", key: "pirkimo_pavadinimas", label: "Pirkimo pavadinimas",
+                    dataType: "Tekstas", instruction: "Nurodyk tik dokumente aiškiai pateiktą pirkimo pavadinimą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "pirkimo_numeris", key: "pirkimo_numeris", label: "Pirkimo numeris",
+                    dataType: "Tekstas", instruction: "Išrink oficialų pirkimo numerį.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "organizatorius", key: "organizatorius", label: "Organizatorius",
+                    dataType: "Tekstas", instruction: "Išrink perkančiosios organizacijos pavadinimą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "objektas", key: "objektas", label: "Pirkimo objektas",
+                    dataType: "Tekstas", instruction: "Trumpai aprašyk pirkimo objektą pagal šaltinį.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "klausimu_terminas", key: "klausimu_terminas", label: "Klausimų terminas",
+                    dataType: "Data ir laikas", instruction: "Atskirk klausimų terminą nuo pasiūlymo pateikimo termino.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "pasiulymo_terminas", key: "pasiulymo_terminas", label: "Pasiūlymo terminas",
+                    dataType: "Data ir laikas", instruction: "Rask galutinį terminą konkrečiai daliai. Pateik laiką, laiko juostą, šaltinį ir citatą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "galiojimas", key: "galiojimas", label: "Pasiūlymo galiojimas",
+                    dataType: "Tekstas", instruction: "Išrink pasiūlymo galiojimo laikotarpį.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "garantija", key: "garantija", label: "Garantija",
+                    dataType: "Tekstas", instruction: "Išrink aiškiai dokumente nurodytas garantijos sąlygas.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "objekto_adresas", key: "objekto_adresas", label: "Objekto adresas",
+                    dataType: "Tekstas", instruction: "Išrink darbų ar tiekimo objekto adresą; atskirk jį nuo užsakovo adreso.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "kontaktiniai_asmenys", key: "kontaktiniai_asmenys", label: "Kontaktiniai asmenys",
+                    dataType: "Tekstas", instruction: "Išrink dokumentuose nurodytus kontaktus, pareigas ir kontaktinius duomenis.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "darbu_pradzia", key: "darbu_pradzia", label: "Darbų pradžia",
+                    dataType: "Data", instruction: "Išrink aiškiai nurodytą darbų pradžios sąlygą arba datą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "darbu_pabaiga", key: "darbu_pabaiga", label: "Darbų pabaiga",
+                    dataType: "Data", instruction: "Išrink darbų pabaigos terminą; neinterpretuok neapibrėžtų datų.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "darbu_trukme", key: "darbu_trukme", label: "Darbų trukmė",
+                    dataType: "Tekstas", instruction: "Išrink darbų trukmę ir išsaugok jos vienetą bei skaičiavimo pradžios sąlygą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "numatoma_verte", key: "numatoma_verte", label: "Numatoma vertė",
+                    dataType: "Suma", instruction: "Išrink tik aiškiai paskelbtą numatomą vertę, valiutą ir PVM traktavimą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "pasiulymo_uztikrinimas", key: "pasiulymo_uztikrinimas", label: "Pasiūlymo užtikrinimas",
+                    dataType: "Tekstas", instruction: "Išrink sumą, formą, galiojimo terminą ir taikymo sąlygas.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "sutarties_uztikrinimas", key: "sutarties_uztikrinimas", label: "Sutarties užtikrinimas",
+                    dataType: "Tekstas", instruction: "Išrink sutarties įvykdymo užtikrinimo dydį, formą ir pateikimo terminą.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "mokejimo_salygos", key: "mokejimo_salygos", label: "Mokėjimo sąlygos",
+                    dataType: "Tekstas", instruction: "Išrink mokėjimo etapus, terminus ir sąlygas.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "baudos_delspinigiai", key: "baudos_delspinigiai", label: "Baudos ir delspinigiai",
+                    dataType: "Tekstas", instruction: "Išrink netesybas ir jų skaičiavimo pagrindą, nurodydamas šaltinį.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "kvalifikaciniai_reikalavimai", key: "kvalifikaciniai_reikalavimai", label: "Kvalifikaciniai reikalavimai",
+                    dataType: "Tekstas", instruction: "Išrink privalomus tiekėjo kvalifikacijos ir įrodymo reikalavimus.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "privalomi_dokumentai", key: "privalomi_dokumentai", label: "Privalomi dokumentai",
+                    dataType: "Tekstas", instruction: "Išrink visus pateiktinus dokumentus ir jų pateikimo sąlygas.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "techniniai_reikalavimai", key: "techniniai_reikalavimai", label: "Techniniai reikalavimai",
+                    dataType: "Tekstas", instruction: "Apibendrink tik aiškiai patvirtinamus techninius reikalavimus ir jų šaltinius.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "vertinimo_kriterijai", key: "vertinimo_kriterijai", label: "Vertinimo kriterijai",
+                    dataType: "Tekstas", instruction: "Išrink kriterijus, svorius, formules ir taikomas dalis.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+        TenderField(id: "rizikos", key: "rizikos", label: "Galimos rizikos",
+                    dataType: "Tekstas", instruction: "Pažymėk dokumentuose pagrįstas neaiškias, prieštaringas ar finansiškai reikšmingas sąlygas.",
+                    value: nil, status: .missing, source: nil, candidates: []),
+    ]
+
+    private func migrate() throws {
+        try execute(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS tenders(
+                id TEXT PRIMARY KEY, title TEXT NOT NULL, organization TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL, due_date TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS documents(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL, relative_path TEXT NOT NULL, content_hash TEXT NOT NULL,
+                version INTEGER NOT NULL, document_type TEXT NOT NULL, status TEXT NOT NULL,
+                error TEXT, pages_json TEXT NOT NULL, created_at TEXT NOT NULL,
+                UNIQUE(tender_id, content_hash)
+            );
+            CREATE TABLE IF NOT EXISTS fields(
+                id TEXT NOT NULL, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                key TEXT NOT NULL, label TEXT NOT NULL, data_type TEXT NOT NULL, instruction TEXT NOT NULL,
+                value TEXT, status TEXT NOT NULL, source_json TEXT, candidates_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0,
+                auto_update INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(tender_id,key)
+            );
+            CREATE TABLE IF NOT EXISTS field_history(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                field_key TEXT NOT NULL, value TEXT, status TEXT NOT NULL, source_json TEXT,
+                changed_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS requirements(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                lot TEXT, title TEXT NOT NULL, mandatory INTEGER NOT NULL, status TEXT NOT NULL,
+                source_json TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS materials(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                lot TEXT, position TEXT, name TEXT NOT NULL, specification TEXT NOT NULL,
+                quantity TEXT, unit TEXT, unit_price TEXT, currency TEXT, vat_rate TEXT,
+                status TEXT NOT NULL, source_json TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS tasks(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                requirement_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL,
+                dedupe_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS price_items(
+                id TEXT PRIMARY KEY, supplier TEXT NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
+                specification TEXT NOT NULL, unit TEXT NOT NULL, currency TEXT NOT NULL,
+                unit_price TEXT NOT NULL, valid_until TEXT, version INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS document_text(
+                document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE, content TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS documents_by_tender ON documents(tender_id,created_at);
+            CREATE INDEX IF NOT EXISTS requirements_by_tender ON requirements(tender_id,status);
+            CREATE INDEX IF NOT EXISTS materials_by_tender ON materials(tender_id,lot,position);
+            CREATE INDEX IF NOT EXISTS field_history_by_field ON field_history(tender_id,field_key,changed_at);
+            INSERT OR IGNORE INTO schema_migrations(version,applied_at)
+                VALUES(1,\(literal(now())));
+            """
+        )
+        let columns = Set(try query("PRAGMA table_info(fields);").compactMap { $0["name"] })
+        if !columns.contains("locked") {
+            try execute("ALTER TABLE fields ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;")
+        }
+        if !columns.contains("auto_update") {
+            try execute("ALTER TABLE fields ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;")
+        }
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,\(literal(now())));"
+        )
+        let tenderIDs = try query("SELECT id FROM tenders;").compactMap { $0["id"] }
+        for tenderID in tenderIDs {
+            let existingKeys = Set(try fields(for: tenderID).map(\.key))
+            for field in Self.defaultFields where !existingKeys.contains(field.key) {
+                try saveField(field, tenderID: tenderID)
+            }
+        }
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,\(literal(now())));"
+        )
+    }
+
+    private func reload() throws {
+        tenders = try loadTenders()
+        if let selectedTenderID, !tenders.contains(where: { $0.id == selectedTenderID }) {
+            self.selectedTenderID = nil
+        }
+        if let selectedTenderID {
+            fields = try fields(for: selectedTenderID)
+            documents = try documents(for: selectedTenderID)
+        } else {
+            fields = []
+            documents = []
+            materials = []
+            requirements = []
+        }
+        if let selectedTenderID {
+            materials = try materials(for: selectedTenderID)
+            requirements = try requirements(for: selectedTenderID)
+        }
+    }
+
+    private func loadTenders() throws -> [TenderRecord] {
+        try query("SELECT id,title,organization,status,due_date,updated_at FROM tenders ORDER BY updated_at DESC;")
+            .compactMap { row in
+                guard let id = row["id"], let title = row["title"] else { return nil }
+                return TenderRecord(
+                    id: id, title: title, organization: row["organization"] ?? "",
+                    status: row["status"] ?? "Rengiama", dueDate: row["due_date"],
+                    updatedAt: row["updated_at"] ?? ""
+                )
+            }
+    }
+
+    private func fields(for tenderID: String) throws -> [TenderField] {
+        try query(
+            """
+            SELECT id,key,label,data_type,instruction,value,status,source_json,candidates_json,locked,auto_update
+            FROM fields WHERE tender_id=\(literal(tenderID)) ORDER BY label;
+            """
+        ).compactMap { row in
+            guard let id = row["id"], let key = row["key"], let label = row["label"] else { return nil }
+            let source = row["source_json"].flatMap { try? JSONDecoder().decode(Evidence.self, from: Data($0.utf8)) }
+            let candidates = row["candidates_json"].flatMap { try? JSONDecoder().decode([FieldCandidate].self, from: Data($0.utf8)) } ?? []
+            return TenderField(
+                id: id, key: key, label: label, dataType: row["data_type"] ?? "Tekstas",
+                instruction: row["instruction"] ?? "", value: row["value"],
+                status: ReviewStatus(rawValue: row["status"] ?? "missing") ?? .missing,
+                source: source, candidates: candidates,
+                isLocked: row["locked"] == "1", autoUpdate: row["auto_update"] == "1"
+            )
+        }
+    }
+
+    private func documents(for tenderID: String) throws -> [DocumentRecord] {
+        try query(
+            """
+            SELECT id,tender_id,filename,relative_path,content_hash,version,document_type,status,error
+            FROM documents WHERE tender_id=\(literal(tenderID)) ORDER BY created_at DESC;
+            """
+        ).compactMap { row in
+            guard let id = row["id"], let tenderID = row["tender_id"],
+                  let filename = row["filename"], let relativePath = row["relative_path"],
+                  let hash = row["content_hash"] else { return nil }
+            return DocumentRecord(
+                id: id, tenderID: tenderID, filename: filename, relativePath: relativePath,
+                contentHash: hash, version: Int(row["version"] ?? "1") ?? 1,
+                documentType: row["document_type"] ?? "",
+                status: ReviewStatus(rawValue: row["status"] ?? "missing") ?? .missing,
+                error: row["error"]
+            )
+        }
+    }
+
+    private func document(tenderID: String, hash: String) throws -> DocumentRecord? {
+        try documents(for: tenderID).first(where: { $0.contentHash == hash })
+    }
+
+    private func nextDocumentVersion(tenderID: String, filename: String) throws -> Int {
+        let rows = try query(
+            """
+            SELECT COALESCE(MAX(version),0) AS version FROM documents
+            WHERE tender_id=\(literal(tenderID)) AND filename=\(literal(filename));
+            """
+        )
+        return (Int(rows.first?["version"] ?? "0") ?? 0) + 1
+    }
+
+    private func saveField(_ field: TenderField, tenderID: String) throws {
+        let source = try field.source.map { try JSONEncoder().encode($0) }
+        let candidates = try JSONEncoder().encode(field.candidates)
+        let previous = try query(
+            """
+            SELECT value,status,source_json FROM fields
+            WHERE tender_id=\(literal(tenderID)) AND key=\(literal(field.key)) LIMIT 1;
+            """
+        ).first
+        let sourceText = source.map { String(decoding: $0, as: UTF8.self) }
+        if let previous,
+           previous["value"] != field.value
+            || previous["status"] != field.status.rawValue
+            || previous["source_json"] != sourceText {
+            try execute(
+                """
+                INSERT INTO field_history(id,tender_id,field_key,value,status,source_json,changed_at)
+                VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(literal(field.key)),
+                \(nullableLiteral(previous["value"])),\(literal(previous["status"] ?? "missing")),
+                \(nullableLiteral(previous["source_json"])),\(literal(now())));
+                """
+            )
+        }
+        try execute(
+            """
+            INSERT INTO fields(id,tender_id,key,label,data_type,instruction,value,status,source_json,candidates_json,updated_at,locked,auto_update)
+            VALUES(\(literal(field.id)),\(literal(tenderID)),\(literal(field.key)),\(literal(field.label)),
+            \(literal(field.dataType)),\(literal(field.instruction)),\(nullableLiteral(field.value)),
+            \(literal(field.status.rawValue)),\(nullableLiteral(source.map { String(decoding: $0, as: UTF8.self) })),
+            \(literal(String(decoding: candidates, as: UTF8.self))),\(literal(now())),
+            \(field.isLocked ? 1 : 0),\(field.autoUpdate ? 1 : 0))
+            ON CONFLICT(tender_id,key) DO UPDATE SET
+                value=excluded.value,status=excluded.status,source_json=excluded.source_json,
+                candidates_json=excluded.candidates_json,instruction=excluded.instruction,
+                data_type=excluded.data_type,updated_at=excluded.updated_at,
+                locked=excluded.locked,auto_update=excluded.auto_update;
+            """
+        )
+    }
+
+    private func execute(_ sql: String) throws {
+        var message: UnsafeMutablePointer<CChar>?
+        guard sqlite3_exec(database, sql, nil, nil, &message) == SQLITE_OK else {
+            let detail = message.map { String(cString: $0) } ?? "SQLite klaida."
+            sqlite3_free(message)
+            throw TenderError.database(detail)
+        }
+    }
+
+    private func query(_ sql: String) throws -> [[String: String]] {
+        try Self.query(database: database, sql: sql)
+    }
+
+    private static func query(database: OpaquePointer?, sql: String) throws -> [[String: String]] {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw TenderError.database(database.flatMap { sqlite3_errmsg($0) }.map(String.init(cString:)) ?? "SQLite užklausos klaida.")
+        }
+        defer { sqlite3_finalize(statement) }
+        var output: [[String: String]] = []
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else {
+                let message = database.flatMap { sqlite3_errmsg($0) }.map(String.init(cString:)) ?? "SQLite užklausos klaida."
+                throw TenderError.database(message)
+            }
+            var row: [String: String] = [:]
+            for column in 0..<sqlite3_column_count(statement) {
+                guard let name = sqlite3_column_name(statement, column) else { continue }
+                if let text = sqlite3_column_text(statement, column) {
+                    row[String(cString: name)] = String(cString: text)
+                }
+            }
+            output.append(row)
+        }
+        return output
+    }
+
+    private func literal(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
+    }
+
+    private func nullableLiteral(_ value: String?) -> String {
+        value.map(literal) ?? "NULL"
+    }
+
+    private func now() -> String {
+        ISO8601DateFormatter().string(from: Date())
+    }
+
+    private static func normalize(_ value: String) -> String {
+        value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+    }
+
+    private static func isValid(value: String, dataType: String) -> Bool {
+        let cleaned = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return false }
+        let type = normalize(dataType)
+        if ["tekstas", "text", "string"].contains(type) { return true }
+        if ["data", "data ir laikas", "date", "datetime"].contains(type) {
+            return cleaned.rangeOfCharacter(from: .decimalDigits) != nil
+        }
+        if ["skaicius", "kiekis", "number", "quantity", "kaina", "suma", "amount", "price"].contains(type) {
+            let normalizedNumber = cleaned
+                .replacingOccurrences(of: "\u{00a0}", with: "")
+                .replacingOccurrences(of: " ", with: "")
+                .replacingOccurrences(of: ",", with: ".")
+            return Decimal(string: normalizedNumber) != nil
+        }
+        if ["taip/ne", "taip arba ne", "boolean", "bool"].contains(type) {
+            return ["taip", "ne", "yes", "no", "true", "false"].contains(normalize(cleaned))
+        }
+        return true
+    }
+
+    private func replaceData(database sourceDatabase: URL, sources sourceSources: URL, with manager: FileManager) throws {
+        for url in [
+            AppPaths.database,
+            AppPaths.database.appendingPathExtension("wal"),
+            AppPaths.database.appendingPathExtension("shm"),
+            AppPaths.documents
+        ] where manager.fileExists(atPath: url.path) {
+            try manager.removeItem(at: url)
+        }
+        try manager.copyItem(at: sourceDatabase, to: AppPaths.database)
+        try manager.copyItem(at: sourceSources, to: AppPaths.documents)
+    }
+
+    private func runDitto(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        process.arguments = arguments
+        let errorPipe = Pipe()
+        process.standardError = errorPipe
+        do {
+            try process.run()
+            process.waitUntilExit()
+        } catch {
+            throw TenderError.database("Nepavyko paleisti vietinės atsarginės kopijos priemonės: \(error.localizedDescription)")
+        }
+        guard process.terminationStatus == 0 else {
+            let detail = String(
+                data: errorPipe.fileHandleForReading.readDataToEndOfFile(),
+                encoding: .utf8
+            )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw TenderError.database("Atsarginės kopijos operacija nepavyko. \(detail)")
+        }
+    }
+
+    private static func validateBackup(database url: URL, bundle: URL, manager: FileManager) throws {
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            throw TenderError.database("Atsarginės kopijos duomenų bazės atverti nepavyko.")
+        }
+        defer { sqlite3_close(handle) }
+        let rows = try query(database: handle, sql: "PRAGMA integrity_check;")
+        guard rows.first?["integrity_check"] == "ok" else {
+            throw TenderError.database("Atsarginė kopija pažeista; esami duomenys nepakeisti.")
+        }
+        let foreignKeyErrors = try query(database: handle, sql: "PRAGMA foreign_key_check;")
+        guard foreignKeyErrors.isEmpty else {
+            throw TenderError.database("Atsarginės kopijos ryšiai pažeisti; esami duomenys nepakeisti.")
+        }
+        for row in try query(database: handle, sql: "SELECT relative_path FROM documents;") {
+            guard let path = row["relative_path"],
+                  manager.fileExists(atPath: bundle.appendingPathComponent(path).path) else {
+                throw TenderError.database("Atsarginėje kopijoje trūksta vieno ar daugiau dokumentų; esami duomenys nepakeisti.")
+            }
+        }
+    }
+}

@@ -1,0 +1,136 @@
+name: Konkursų AI ARM64 surinkimas
+
+on:
+  push:
+    paths:
+      - "macos/KonkursuAI/**"
+      - ".github/workflows/macos-build.yml"
+  pull_request:
+    paths:
+      - "macos/KonkursuAI/**"
+      - ".github/workflows/macos-build.yml"
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Surinkimo variantas"
+        required: true
+        type: choice
+        default: development
+        options:
+          - development
+          - full
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      PACKAGE: macos/KonkursuAI
+      VARIANT: ${{ inputs.variant || 'development' }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Atsisiųsti projekto kodą
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Patikrinti ARM64 ir Xcode
+        shell: bash
+        run: |
+          mkdir -p BuildLogs TestResults dist
+          {
+            uname -a
+            test "$(uname -m)" = arm64
+            xcode-select -p
+            xcodebuild -version
+            swift --version
+          } 2>&1 | tee BuildLogs/environment.log
+
+      - name: Paruošti Swift priklausomybes
+        shell: bash
+        run: |
+          set -o pipefail
+          swift package --package-path "$PACKAGE" resolve 2>&1 | tee BuildLogs/resolve.log
+
+      - name: Paruošti vietinį Tesseract OCR
+        id: ocr
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          "$PACKAGE/scripts/prepare-component.sh" OCR 2>&1 | tee BuildLogs/ocr.log
+
+      - name: Paruošti vietinį llama.cpp
+        id: llama
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          "$PACKAGE/scripts/prepare-component.sh" AI 2>&1 | tee BuildLogs/llama.log
+
+      - name: Paleisti XCTest ir SQLite testus
+        shell: bash
+        run: |
+          set -o pipefail
+          swift test --package-path "$PACKAGE" --xunit-output "$GITHUB_WORKSPACE/TestResults/XCTest.xml" \
+            2>&1 | tee BuildLogs/tests.log
+
+      - name: Patikrinti pilnos versijos parengtį
+        if: ${{ inputs.variant == 'full' }}
+        shell: bash
+        run: |
+          echo "Pilna versija neparengta: neįgyvendinti kainynai, tiekėjai, dokumentų pildymas, įmonės atitiktis ir AI veiksmai." | tee BuildLogs/full-build.log
+          exit 1
+
+      - name: Sukurti bandomąją ARM64 programą
+        shell: bash
+        run: |
+          set -o pipefail
+          "$PACKAGE/scripts/package-dmg.sh" "$GITHUB_WORKSPACE/dist" 2>&1 | tee BuildLogs/build.log
+          lipo -verify_arch arm64 dist/KonkursuAI.app/Contents/MacOS/KonkursuAI
+          ditto -c -k --sequesterRsrc --keepParent dist/KonkursuAI.app dist/KonkursuAI-arm64.zip
+          {
+            echo "Bandomoji versija, ne pilna programa."
+            echo "Tesseract paruošimo rezultatas: ${{ steps.ocr.outcome }}"
+            echo "llama.cpp paruošimo rezultatas: ${{ steps.llama.outcome }}"
+            echo "GGUF modelis neįtrauktas."
+            echo "Pasirašyta tik lokaliu ad hoc parašu; Apple notarizavimo nėra."
+          } | tee BuildLogs/variant.log
+
+      - name: Įkelti DMG
+        if: ${{ success() && inputs.variant != 'full' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: KonkursuAI-arm64.dmg
+          path: dist/KonkursuAI-arm64.dmg
+          if-no-files-found: error
+
+      - name: Įkelti ZIP
+        if: ${{ success() && inputs.variant != 'full' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: KonkursuAI-arm64.zip
+          path: dist/KonkursuAI-arm64.zip
+          if-no-files-found: error
+
+      - name: Įkelti testų rezultatus
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TestResults
+          path: |
+            TestResults/
+            BuildLogs/tests.log
+          if-no-files-found: warn
+
+      - name: Įkelti surinkimo žurnalus
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BuildLogs
+          path: BuildLogs/
+          if-no-files-found: warn

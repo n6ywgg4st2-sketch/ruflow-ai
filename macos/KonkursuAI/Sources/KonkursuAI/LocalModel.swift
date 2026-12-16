@@ -1,0 +1,341 @@
+import Foundation
+
+private struct ModelFieldResponse: Decodable {
+    var key: String
+    var candidates: [SuggestionCandidate]
+}
+
+private struct ModelFieldsResponse: Decodable {
+    var fields: [ModelFieldResponse]
+}
+
+private struct ModelMaterialsResponse: Decodable {
+    var materials: [MaterialCandidate]
+}
+
+private struct ModelRequirementsResponse: Decodable {
+    var requirements: [RequirementCandidate]
+}
+
+private struct ModelChatResponse: Decodable {
+    var answer: String
+    var citations: [ChatCitation]
+}
+
+private struct ModelHealthResponse: Decodable {
+    var status: String
+}
+
+struct MacHardwareProfile: Equatable {
+    var architecture: String
+    var processorCount: Int
+    var physicalMemory: UInt64
+
+    static var current: MacHardwareProfile {
+        #if arch(arm64)
+        let architecture = "Apple Silicon (arm64)"
+        #elseif arch(x86_64)
+        let architecture = "Intel (x86_64)"
+        #else
+        let architecture = "Nežinoma architektūra"
+        #endif
+        return MacHardwareProfile(
+            architecture: architecture,
+            processorCount: ProcessInfo.processInfo.processorCount,
+            physicalMemory: ProcessInfo.processInfo.physicalMemory
+        )
+    }
+
+    var recommendedModelMemory: UInt64 {
+        min(physicalMemory * 65 / 100, 10 * 1024 * 1024 * 1024)
+    }
+}
+
+struct LocalModelClient: Sendable {
+    static var bundledExecutablePath: String? {
+        guard let path = Bundle.module.resourceURL?.appendingPathComponent("AI/bin/llama-cli").path,
+              FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return path
+    }
+
+    let executablePath: String
+    let modelPath: String
+    var contextTokens = 4096
+
+    func extractFields(
+        document: DocumentRecord,
+        pages: [SourcePage],
+        fields: [TenderField]
+    ) throws -> [FieldSuggestion] {
+        let schema = fields.map {
+            ["key": $0.key, "label": $0.label, "type": $0.dataType, "instruction": $0.instruction]
+        }
+        var candidatesByKey: [String: [SuggestionCandidate]] = [:]
+        for page in pages {
+            for chunk in chunks(page.text, maximumLength: 10_000) {
+                let prompt = """
+                Tu esi vietinis lietuviškų viešųjų pirkimų dokumentų analizatorius. Naudok tik pateiktą fragmentą.
+                Nekurk reikšmių, kainų, citatų, dokumentų vietų ar faktų. Nepateiktus laukus praleisk.
+                Kiekvienai reikšmei pateik pažodinę trumpą citatą ir tikslų fragmento location.
+                Atsakyk tik JSON be Markdown: {"fields":[{"key":"lauko_raktas","candidates":[{"value":"reikšmė","location":"\(page.location)","quote":"pažodinė citata"}]}]}
+                Laukai: \(json(schema))
+                Fragmentas: \(json(["location": page.location, "text": chunk]))
+                """
+                let response: ModelFieldsResponse = try runWithFallback(
+                    prompt: prompt,
+                    schema: Self.fieldsSchema,
+                    outputTokens: 2048
+                )
+                for field in response.fields {
+                    candidatesByKey[field.key, default: []].append(contentsOf: field.candidates)
+                }
+            }
+        }
+        return candidatesByKey.map { key, candidates in
+            FieldSuggestion(
+                key: key,
+                documentID: document.id,
+                pages: pages,
+                candidates: candidates
+            )
+        }
+    }
+
+    func extractMaterials(document: DocumentRecord, pages: [SourcePage]) throws -> [MaterialCandidate] {
+        var candidates: [MaterialCandidate] = []
+        for page in pages {
+            for chunk in chunks(page.text, maximumLength: 10_000) {
+                let prompt = """
+                Iš pateikto konkurso dokumento fragmento ištrauk tik aiškiai įvardytas medžiagų arba darbų pozicijas.
+                Nekurk pavadinimų, pozicijų, kiekių, matavimo vienetų ar techninių savybių. Kainų netrauk.
+                Nepanašių techninių charakteristikų pozicijų nejunk. Nežinomus position, lot, quantity ir unit grąžink null.
+                Kiekvienai pozicijai pateik tikslią fragmento location ir pažodinę trumpą citatą.
+                Atsakyk tik JSON: {"materials":[{"lot":null,"position":null,"name":"...","specification":"...","quantity":null,"unit":null,"location":"\(page.location)","quote":"..."}]}
+                Fragmentas: \(json(["location": page.location, "text": chunk]))
+                """
+                let response: ModelMaterialsResponse = try runWithFallback(
+                    prompt: prompt,
+                    schema: Self.materialsSchema,
+                    outputTokens: 3072
+                )
+                candidates.append(contentsOf: response.materials)
+            }
+        }
+        return candidates
+    }
+
+    func extractRequirements(pages: [SourcePage]) throws -> [RequirementCandidate] {
+        var candidates: [RequirementCandidate] = []
+        for page in pages {
+            for chunk in chunks(page.text, maximumLength: 10_000) {
+                let prompt = """
+                Ištrauk tik aiškiai privalomus konkurso reikalavimus, pateikimo sąlygas, sertifikatus, garantijas ir terminus.
+                Neprivalomų pasiūlymų ar rekomendacijų neįtrauk. Reikalavimo nesutrumpink taip, kad pasikeistų jo sąlygos.
+                Nepridėk atitikties vertinimo ir neišgalvok terminų. Nurodyk tikslų fragmento location ir pažodinę trumpą citatą.
+                Atsakyk tik JSON: {"requirements":[{"lot":null,"title":"...","location":"\(page.location)","quote":"..."}]}
+                Fragmentas: \(json(["location": page.location, "text": chunk]))
+                """
+                let response: ModelRequirementsResponse = try runWithFallback(
+                    prompt: prompt,
+                    schema: Self.requirementsSchema,
+                    outputTokens: 3072
+                )
+                candidates.append(contentsOf: response.requirements)
+            }
+        }
+        return candidates
+    }
+
+    func answer(
+        question: String,
+        documents: [(DocumentRecord, SourcePage)]
+    ) throws -> ChatAnswer {
+        let context = documents.map { document, page in
+            [
+                "documentID": document.id,
+                "filename": document.filename,
+                "location": page.location,
+                "text": String(page.text.prefix(12000))
+            ]
+        }
+        let prompt = """
+        Atsakyk lietuviškai tik pagal pateiktus konkurso dokumentų fragmentus. Jei atsakymo nėra, aiškiai tai pasakyk.
+        Nekurk faktų ar citatų. Kiekvienai citatai pateik tikslius documentID, location ir pažodinį quote.
+        Atsakyk tik JSON: {"answer":"atsakymas","citations":[{"documentID":"...","location":"...","quote":"..."}]}
+        Klausimas: \(question)
+        Fragmentai: \(json(context))
+        """
+        let response: ModelChatResponse = try runWithFallback(
+            prompt: prompt,
+            schema: Self.chatSchema,
+            outputTokens: 1024
+        )
+        let verifiedCitations = response.citations.filter { citation in
+            documents.contains { document, page in
+                document.id == citation.documentID
+                    && page.location == citation.location
+                    && !citation.quote.isEmpty
+                    && page.text.contains(citation.quote)
+            }
+        }
+        guard !verifiedCitations.isEmpty else {
+            return ChatAnswer(
+                answer: "Modelio atsakymo nepavyko patvirtinti tiksliomis dokumentų citatomis.",
+                citations: []
+            )
+        }
+        return ChatAnswer(answer: response.answer, citations: verifiedCitations)
+    }
+
+    func testModel() throws -> String {
+        let response: ModelHealthResponse = try runWithFallback(
+            prompt: """
+            Atsakyk tik šiuo JSON objektu: {"status":"VEIKIA"}.
+            """,
+            schema: #"{"type":"object","properties":{"status":{"type":"string","const":"VEIKIA"}},"required":["status"],"additionalProperties":false}"#,
+            outputTokens: 32
+        )
+        guard response.status == "VEIKIA" else {
+            throw TenderError.invalidModel("Vietinis modelis grąžino netikėtą testavimo atsakymą.")
+        }
+        return "Modelis sėkmingai sugeneravo patikrintą JSON atsakymą."
+    }
+
+    private func runWithFallback<Response: Decodable>(
+        prompt: String,
+        schema: String,
+        outputTokens: Int
+    ) throws -> Response {
+        do {
+            return try run(prompt: prompt, schema: schema, outputTokens: outputTokens, gpuLayers: 99)
+        } catch {
+            let metalFailure = error.localizedDescription
+            do {
+                return try run(prompt: prompt, schema: schema, outputTokens: outputTokens, gpuLayers: 0)
+            } catch {
+                throw TenderError.invalidModel(
+                    "Nepavyko paleisti modelio nei Metal, nei CPU režimu. Metal: \(metalFailure) CPU: \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    private func run<Response: Decodable>(
+        prompt: String,
+        schema: String,
+        outputTokens: Int,
+        gpuLayers: Int
+    ) throws -> Response {
+        guard FileManager.default.isExecutableFile(atPath: executablePath) else {
+            throw TenderError.modelUnavailable(
+                "Nerastas vietinis llama.cpp vykdomasis failas. Nustatymuose pasirinkite llama-cli."
+            )
+        }
+        guard FileManager.default.fileExists(atPath: modelPath) else {
+            throw TenderError.modelUnavailable(
+                "Nerastas GGUF modelis. Pasirinkite vietinį modelio failą; tinklas nenaudojamas."
+            )
+        }
+        try validateMemoryBudget()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executablePath)
+        process.arguments = [
+            "-m", modelPath,
+            "-p", prompt,
+            "-n", String(outputTokens),
+            "-c", String(contextTokens),
+            "-ngl", String(gpuLayers),
+            "--temp", "0",
+            "--no-display-prompt",
+            "--json-schema", schema
+        ]
+        let output = Pipe()
+        let errorURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("KonkursuAI-llama-\(UUID().uuidString).log")
+        guard FileManager.default.createFile(atPath: errorURL.path, contents: nil) else {
+            throw TenderError.invalidModel("Nepavyko sukurti laikino vietinio modelio žurnalo.")
+        }
+        defer { try? FileManager.default.removeItem(at: errorURL) }
+        let errorHandle = try FileHandle(forWritingTo: errorURL)
+        process.standardOutput = output
+        process.standardError = errorHandle
+        do {
+            try process.run()
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            try errorHandle.close()
+            guard process.terminationStatus == 0 else {
+                let detail = String(
+                    data: try Data(contentsOf: errorURL),
+                    encoding: .utf8
+                )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                throw TenderError.invalidModel("Vietinis modelis baigė darbą su klaida. \(detail)")
+            }
+            guard let text = String(data: data, encoding: .utf8),
+                  let start = text.firstIndex(of: "{"),
+                  let end = text.lastIndex(of: "}"),
+                  let jsonData = String(text[start...end]).data(using: .utf8) else {
+                throw TenderError.invalidModel("Vietinio modelio atsakyme nerastas JSON objektas.")
+            }
+            do {
+                return try JSONDecoder().decode(Response.self, from: jsonData)
+            } catch {
+                throw TenderError.invalidModel("Vietinio modelio JSON neatitinka reikiamos struktūros.")
+            }
+        } catch let error as TenderError {
+            throw error
+        } catch {
+            throw TenderError.modelUnavailable("Nepavyko paleisti vietinio llama.cpp: \(error.localizedDescription)")
+        }
+    }
+
+    private func validateMemoryBudget() throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: modelPath)
+        let modelBytes = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
+        let contextEstimate = UInt64(contextTokens) * 160 * 1024
+        let estimatedBytes = modelBytes + contextEstimate
+        let budget = MacHardwareProfile.current.recommendedModelMemory
+        guard estimatedBytes <= budget else {
+            throw TenderError.modelUnavailable(
+                "Modelio ir konteksto sąmata (\(Self.formatBytes(estimatedBytes))) viršija šiam Mac rekomenduojamą ribą (\(Self.formatBytes(budget))). Pasirinkite mažesnį GGUF modelį."
+            )
+        }
+    }
+
+    private static let fieldsSchema = """
+    {"type":"object","properties":{"fields":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"candidates":{"type":"array","items":{"type":"object","properties":{"value":{"type":"string"},"location":{"type":"string"},"quote":{"type":"string"}},"required":["value","location","quote"],"additionalProperties":false}}},"required":["key","candidates"],"additionalProperties":false}}},"required":["fields"],"additionalProperties":false}
+    """
+
+    private static let chatSchema = """
+    {"type":"object","properties":{"answer":{"type":"string"},"citations":{"type":"array","items":{"type":"object","properties":{"documentID":{"type":"string"},"location":{"type":"string"},"quote":{"type":"string"}},"required":["documentID","location","quote"],"additionalProperties":false}}},"required":["answer","citations"],"additionalProperties":false}
+    """
+
+    private static let materialsSchema = """
+    {"type":"object","properties":{"materials":{"type":"array","items":{"type":"object","properties":{"lot":{"type":["string","null"]},"position":{"type":["string","null"]},"name":{"type":"string"},"specification":{"type":"string"},"quantity":{"type":["string","null"]},"unit":{"type":["string","null"]},"location":{"type":"string"},"quote":{"type":"string"}},"required":["lot","position","name","specification","quantity","unit","location","quote"],"additionalProperties":false}}},"required":["materials"],"additionalProperties":false}
+    """
+
+    private static let requirementsSchema = """
+    {"type":"object","properties":{"requirements":{"type":"array","items":{"type":"object","properties":{"lot":{"type":["string","null"]},"title":{"type":"string"},"location":{"type":"string"},"quote":{"type":"string"}},"required":["lot","title","location","quote"],"additionalProperties":false}}},"required":["requirements"],"additionalProperties":false}
+    """
+
+    private static func formatBytes(_ bytes: UInt64) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .memory)
+    }
+
+    private func json(_ value: some Encodable) -> String {
+        guard let data = try? JSONEncoder().encode(value) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func chunks(_ text: String, maximumLength: Int) -> [String] {
+        guard !text.isEmpty else { return [] }
+        var chunks: [String] = []
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text.index(start, offsetBy: maximumLength, limitedBy: text.endIndex) ?? text.endIndex
+            chunks.append(String(text[start..<end]))
+            start = end
+        }
+        return chunks
+    }
+}
