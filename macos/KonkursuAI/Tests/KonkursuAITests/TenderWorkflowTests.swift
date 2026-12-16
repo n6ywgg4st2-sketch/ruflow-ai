@@ -4,6 +4,61 @@ import XCTest
 
 @MainActor
 final class TenderWorkflowTests: XCTestCase {
+    func testPriceListImportUsesExplicitColumnsAndRejectsBadPrices() throws {
+        let columns = PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4)
+        let csv = "Kodas;Pavadinimas;Aprašymas;Vnt;Kaina\nA1;\"Kabelis; varinis\";3x2,5;m;1,50"
+        let items = try PriceListImport.csv(csv, separator: ";", supplier: "Tiekėjas", columns: columns)
+        XCTAssertEqual(items.first?.name, "Kabelis; varinis")
+        XCTAssertEqual(items.first?.unitPrice, Decimal(string: "1.5"))
+        XCTAssertThrowsError(try PriceListImport.csv(
+            csv.replacingOccurrences(of: "1,50", with: "1,50eur"),
+            separator: ";", supplier: "Tiekėjas", columns: columns
+        ))
+        XCTAssertThrowsError(try PriceListImport.parseCSV("a;\"neužbaigta", separator: ";"))
+    }
+
+    func testImportedPricesRequireExactSpecificationAndDoNotSelectAmbiguousSupplier() throws {
+        let (store, _, sourceFile, database) = try makeStore()
+        defer {
+            try? FileManager.default.removeItem(at: sourceFile)
+            try? FileManager.default.removeItem(at: database)
+        }
+        let columns = PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4)
+        let csv = "Kodas;Pavadinimas;Aprašymas;Vnt;Kaina\nA;Kabelis;3x2,5;m;1,50"
+        let first = try PriceListImport.csv(csv, separator: ";", supplier: "Vienas", columns: columns)
+        let second = try PriceListImport.csv(csv, separator: ";", supplier: "Kitas", columns: columns)
+        try store.loadPriceList(first + second)
+        let exact = try store.exactPriceMatch(
+            name: "Kabelis", specification: "3x2,5", unit: "m", currency: "EUR", date: "2026-01-01"
+        )
+        XCTAssertNil(exact.selected)
+        XCTAssertEqual(exact.candidates.count, 2)
+        let differentSpec = try store.exactPriceMatch(
+            name: "Kabelis", specification: "3x4", unit: "m", currency: "EUR", date: "2026-01-01"
+        )
+        XCTAssertTrue(differentSpec.candidates.isEmpty)
+    }
+
+    func testCompanyProfilePersistsAndAllowsEditing() throws {
+        let (store, _, sourceFile, database) = try makeStore()
+        defer {
+            try? FileManager.default.removeItem(at: sourceFile)
+            try? FileManager.default.removeItem(at: database)
+        }
+        var profile = try store.companyProfile()
+        profile.name = "Pavyzdinė įmonė"
+        profile.companyCode = "123456789"
+        profile.certificates = "ISO 9001"
+        try store.saveCompanyProfile(profile)
+
+        var restored = try store.companyProfile()
+        XCTAssertEqual(restored, profile)
+        restored.address = "Vilnius"
+        try store.saveCompanyProfile(restored)
+        XCTAssertEqual(try store.companyProfile().address, "Vilnius")
+        XCTAssertEqual(try store.companyProfile().companyCode, "123456789")
+    }
+
     func testCSVReaderKeepsSourceTextAndLocation() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).csv")
         try "Pirkimo numeris;ABC-42".write(to: file, atomically: true, encoding: .utf8)
@@ -336,6 +391,8 @@ final class TenderWorkflowTests: XCTestCase {
     func testLocalizedDecimalParserRejectsAmbiguousSeparators() {
         XCTAssertEqual(CostCalculator.parseDecimal("1 234,50"), Decimal(string: "1234.50"))
         XCTAssertNil(CostCalculator.parseDecimal("1.234,50"))
+        XCTAssertNil(CostCalculator.parseDecimal("12abc"))
+        XCTAssertNil(CostCalculator.parseDecimal("1.2.3"))
     }
 
     func testOCRTSVParserPreservesLineLocationsAndTableSpacing() throws {
@@ -385,6 +442,33 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertTrue(requirement.mandatory)
         try store.markRequirementReviewed(requirement, reviewed: true)
         XCTAssertEqual(store.requirements.first?.status, .confirmed)
+    }
+
+    func testBackgroundExtractionStaysWithDocumentWhenSelectionChanges() throws {
+        let (store, originalTenderID, sourceFile, database) = try makeStore()
+        defer {
+            try? FileManager.default.removeItem(at: sourceFile)
+            try? FileManager.default.removeItem(at: database)
+        }
+        let pages = [SourcePage(locationType: "row", location: "Eilutė 1", text: "Kabelis 2 m. Pateikti sertifikatą.")]
+        let document = try store.importDocument(
+            tenderID: originalTenderID, sourceURL: sourceFile, pages: pages, status: .ready
+        )
+        defer { try? FileManager.default.removeItem(at: store.documentURL(document)) }
+        let otherTenderID = try store.createTender(title: "Kitas konkursas")
+        try store.saveMaterialSuggestions([
+            MaterialCandidate(lot: nil, position: nil, name: "Kabelis", specification: "", quantity: "2",
+                              unit: "m", location: "Eilutė 1", quote: "Kabelis 2 m")
+        ], documentID: document.id)
+        try store.saveRequirementSuggestions([
+            RequirementCandidate(lot: nil, title: "Pateikti sertifikatą", location: "Eilutė 1",
+                                 quote: "Pateikti sertifikatą")
+        ], documentID: document.id)
+
+        XCTAssertTrue(try store.materials(for: otherTenderID).isEmpty)
+        XCTAssertTrue(try store.requirements(for: otherTenderID).isEmpty)
+        XCTAssertEqual(try store.materials(for: originalTenderID).count, 1)
+        XCTAssertEqual(try store.requirements(for: originalTenderID).count, 1)
     }
 
     private func makeStore() throws -> (TenderStore, String, URL, URL) {

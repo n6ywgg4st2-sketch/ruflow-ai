@@ -17,7 +17,7 @@ if [[ ! -d "$RESOURCE_BUNDLE" ]]; then
     printf 'Nerastas programos išteklių paketas: %s\n' "$RESOURCE_BUNDLE" >&2
     exit 1
 fi
-cp -R "$RESOURCE_BUNDLE" "$APP_DIR/Contents/Resources/"
+ditto "$RESOURCE_BUNDLE" "$APP_DIR/Contents/Resources/KonkursuAI_KonkursuAI.bundle"
 
 codesign --force --deep --sign - "$APP_DIR"
 printf 'Programa paruošta: %s\n' "$APP_DIR"

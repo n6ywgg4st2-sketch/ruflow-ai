@@ -35,7 +35,10 @@ enum CostCalculator {
         let cleaned = rawValue
             .replacingOccurrences(of: "\u{00a0}", with: "")
             .replacingOccurrences(of: " ", with: "")
-        guard !(cleaned.contains(",") && cleaned.contains(".")) else { return nil }
+        guard cleaned.range(
+            of: #"^[+-]?[0-9]+([.,][0-9]+)?$"#,
+            options: .regularExpression
+        ) != nil else { return nil }
         return Decimal(
             string: cleaned.replacingOccurrences(of: ",", with: "."),
             locale: Locale(identifier: "en_US_POSIX")

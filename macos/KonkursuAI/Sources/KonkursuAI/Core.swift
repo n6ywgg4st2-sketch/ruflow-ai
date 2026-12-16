@@ -108,6 +108,20 @@ struct TenderRecord: Codable, Equatable, Identifiable {
     var updatedAt: String
 }
 
+struct CompanyProfile: Codable, Equatable {
+    var name = ""
+    var companyCode = ""
+    var vatCode = ""
+    var address = ""
+    var bankDetails = ""
+    var director = ""
+    var contacts = ""
+    var certificates = ""
+    var insurance = ""
+    var projects = ""
+    var qualifications = ""
+}
+
 struct DocumentRecord: Codable, Equatable, Identifiable {
     var id: String
     var tenderID: String
@@ -190,7 +204,10 @@ enum TenderError: LocalizedError {
 
 enum AppPaths {
     static var root: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if let override = ProcessInfo.processInfo.environment["KONKURSUAI_DATA_DIR"], override.hasPrefix("/") {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/KonkursuAI", isDirectory: true)
     }
 
@@ -402,8 +419,8 @@ final class TenderStore: ObservableObject {
         }
     }
 
-    func saveMaterials(_ items: [TenderMaterial]) throws {
-        guard let selectedTenderID else {
+    func saveMaterials(_ items: [TenderMaterial], tenderID: String? = nil) throws {
+        guard let targetTenderID = tenderID ?? selectedTenderID else {
             throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
         }
         try execute("BEGIN IMMEDIATE;")
@@ -415,7 +432,7 @@ final class TenderStore: ObservableObject {
                 } else {
                     quantityIsValid = true
                 }
-                guard item.tenderID == selectedTenderID,
+                guard item.tenderID == targetTenderID,
                       !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       quantityIsValid,
                       item.unitCost.map({ $0 >= 0 }) ?? true else {
@@ -448,11 +465,11 @@ final class TenderStore: ObservableObject {
     }
 
     func saveMaterialSuggestions(_ candidates: [MaterialCandidate], documentID: String) throws {
-        guard let selectedTenderID,
-              let document = try documents(for: selectedTenderID).first(where: { $0.id == documentID }),
+        guard let document = try documentRecord(id: documentID),
               document.status == .ready else { return }
+        let tenderID = document.tenderID
         let pages = try pages(for: documentID)
-        let existing = try materials(for: selectedTenderID)
+        let existing = try materials(for: tenderID)
         let items = candidates.compactMap { candidate -> TenderMaterial? in
             guard let page = pages.first(where: { $0.location == candidate.location }),
                   !candidate.quote.isEmpty,
@@ -467,7 +484,7 @@ final class TenderStore: ObservableObject {
                   }) else { return nil }
             return TenderMaterial(
                 id: UUID().uuidString,
-                tenderID: selectedTenderID,
+                tenderID: tenderID,
                 lot: candidate.lot,
                 position: candidate.position,
                 name: candidate.name,
@@ -490,7 +507,7 @@ final class TenderStore: ObservableObject {
                 )
             )
         }
-        try saveMaterials(items)
+        try saveMaterials(items, tenderID: tenderID)
     }
 
     func deleteMaterial(_ id: String) throws {
@@ -522,11 +539,11 @@ final class TenderStore: ObservableObject {
     }
 
     func saveRequirementSuggestions(_ candidates: [RequirementCandidate], documentID: String) throws {
-        guard let selectedTenderID,
-              let document = try documents(for: selectedTenderID).first(where: { $0.id == documentID }),
+        guard let document = try documentRecord(id: documentID),
               document.status == .ready else { return }
+        let tenderID = document.tenderID
         let pages = try pages(for: documentID)
-        let existing = try requirements(for: selectedTenderID)
+        let existing = try requirements(for: tenderID)
         var seen = Set(existing.map {
             [$0.title, $0.source.documentID ?? "", $0.source.location, $0.source.quote].joined(separator: "\u{1f}")
         })
@@ -550,7 +567,7 @@ final class TenderStore: ObservableObject {
                 try execute(
                     """
                     INSERT INTO requirements(id,tender_id,lot,title,mandatory,status,source_json,created_at)
-                    VALUES(\(literal(UUID().uuidString)),\(literal(selectedTenderID)),\(nullableLiteral(candidate.lot)),
+                    VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(nullableLiteral(candidate.lot)),
                     \(literal(title)),1,'suggested',
                     \(literal(String(decoding: try JSONEncoder().encode(source), as: UTF8.self))),\(literal(now())));
                     """
@@ -864,6 +881,20 @@ final class TenderStore: ObservableObject {
         try query("SELECT value FROM settings WHERE key=\(literal(key)) LIMIT 1;").first?["value"]
     }
 
+    func companyProfile() throws -> CompanyProfile {
+        guard let value = try setting(key: "company_profile") else { return CompanyProfile() }
+        do {
+            return try JSONDecoder().decode(CompanyProfile.self, from: Data(value.utf8))
+        } catch {
+            throw TenderError.database("Nepavyko perskaityti įmonės duomenų: \(error.localizedDescription)")
+        }
+    }
+
+    func saveCompanyProfile(_ profile: CompanyProfile) throws {
+        let data = try JSONEncoder().encode(profile)
+        try saveSetting(key: "company_profile", value: String(decoding: data, as: UTF8.self))
+    }
+
     func loadPriceList(_ items: [PriceItem]) throws {
         try execute("BEGIN IMMEDIATE;")
         do {
@@ -881,6 +912,24 @@ final class TenderStore: ObservableObject {
         } catch {
             try? execute("ROLLBACK;")
             throw error
+        }
+    }
+
+    func priceItems() throws -> [PriceItem] {
+        try query(
+            """
+            SELECT id,supplier,code,name,specification,unit,currency,unit_price,valid_until,version
+            FROM price_items ORDER BY supplier,name,version DESC;
+            """
+        ).compactMap { row in
+            guard let id = row["id"], let supplier = row["supplier"], let name = row["name"],
+                  let unit = row["unit"], let currency = row["currency"],
+                  let raw = row["unit_price"], let price = CostCalculator.parseDecimal(raw) else { return nil }
+            return PriceItem(
+                id: id, supplier: supplier, code: row["code"] ?? "", name: name,
+                specification: row["specification"] ?? "", unit: unit, currency: currency,
+                unitPrice: price, validUntil: row["valid_until"], version: Int(row["version"] ?? "1") ?? 1
+            )
         }
     }
 

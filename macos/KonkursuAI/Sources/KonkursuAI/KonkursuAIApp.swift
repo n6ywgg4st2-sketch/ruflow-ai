@@ -56,6 +56,8 @@ private struct TenderDashboard: View {
     @State private var isCreatingTender = false
     @State private var isChoosingDocuments = false
     @State private var isShowingSettings = false
+    @State private var isShowingCompany = false
+    @State private var isShowingPriceLists = false
     @State private var isCreatingField = false
     @State private var selectedEvidence: Evidence?
     @State private var chatQuestion = ""
@@ -97,6 +99,16 @@ private struct TenderDashboard: View {
                 } label: {
                     Label("Nustatymai", systemImage: "gearshape")
                 }
+                Button {
+                    isShowingCompany = true
+                } label: {
+                    Label("Mano įmonė", systemImage: "building.2")
+                }
+                Button {
+                    isShowingPriceLists = true
+                } label: {
+                    Label("Kainynai", systemImage: "list.bullet.rectangle")
+                }
             }
         }
         .fileImporter(
@@ -107,6 +119,12 @@ private struct TenderDashboard: View {
         )
         .sheet(isPresented: $isShowingSettings) {
             SettingsView(store: store)
+        }
+        .sheet(isPresented: $isShowingCompany) {
+            CompanyProfileView(store: store)
+        }
+        .sheet(isPresented: $isShowingPriceLists) {
+            PriceListsView(store: store)
         }
         .sheet(isPresented: $isCreatingField) {
             FieldEditorView(store: store) { field in
@@ -677,6 +695,7 @@ private struct MaterialEditorView: View {
     @State private var unitCost = ""
     @State private var currency = "EUR"
     @State private var errorMessage: String?
+    @State private var priceMatches: [PriceItem] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -693,6 +712,21 @@ private struct MaterialEditorView: View {
                 TextField("Vieneto savikaina (tuščia – nežinoma)", text: $unitCost)
                 TextField("Valiuta", text: $currency)
                     .frame(width: 75)
+            }
+            Button("Ieškoti tikslių kainyno atitikmenų") { findPrices() }
+            if !priceMatches.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        ForEach(priceMatches) { item in
+                            Button("\(item.supplier) · \(NSDecimalNumber(decimal: item.unitPrice).stringValue) \(item.currency)/\(item.unit)") {
+                                unitCost = NSDecimalNumber(decimal: item.unitPrice).stringValue
+                                currency = item.currency
+                                priceMatches = []
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                }.frame(maxHeight: 100)
             }
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
@@ -716,6 +750,29 @@ private struct MaterialEditorView: View {
             unitCost = material.unitCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             currency = material.currency ?? "EUR"
         }
+        .onChange(of: name) { _, _ in priceMatches = [] }
+        .onChange(of: specification) { _, _ in priceMatches = [] }
+        .onChange(of: unit) { _, _ in priceMatches = [] }
+        .onChange(of: currency) { _, _ in priceMatches = [] }
+    }
+
+    private func findPrices() {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !unit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = "Paieškai įrašykite pavadinimą ir matavimo vienetą."
+            return
+        }
+        do {
+            let date = ISO8601DateFormatter().string(from: Date()).prefix(10)
+            let match = try store.exactPriceMatch(
+                name: name, specification: specification, unit: unit,
+                currency: currency, date: String(date)
+            )
+            priceMatches = match.candidates
+            errorMessage = priceMatches.isEmpty
+                ? "Tikslaus atitikmens nerasta. Kaina lieka neįvesta."
+                : "Pasirinkite kainą. Patikrinkite technines charakteristikas ir tiekėją."
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func save() {
@@ -963,6 +1020,165 @@ private struct SourcePageView: View {
         .task(id: documentID) {
             do { pages = try store.pages(for: documentID) }
             catch { loadError = error.localizedDescription }
+        }
+    }
+}
+
+private struct PriceListsView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: TenderStore
+    @State private var supplier = ""
+    @State private var csvText = ""
+    @State private var headers: [String] = []
+    @State private var separator = ";"
+    @State private var code = -1
+    @State private var name = -1
+    @State private var specification = -1
+    @State private var unit = -1
+    @State private var price = -1
+    @State private var items: [PriceItem] = []
+    @State private var message: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Kainynai").font(.title2.bold())
+            Text("CSV kainos importuojamos eurais. Pasirinkite tikslius stulpelius; esami įrašai neištrinami.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField("Tiekėjas", text: $supplier)
+                Picker("CSV skirtukas", selection: $separator) {
+                    Text("Kabliataškis").tag(";")
+                    Text("Kablelis").tag(",")
+                    Text("Tabuliacija").tag("\t")
+                }.frame(width: 230)
+                Button("Atverti CSV…") { chooseCSV() }
+            }
+            if !headers.isEmpty {
+                Grid(alignment: .leading) {
+                    columnPicker("Prekės kodas (nebūtina)", selection: $code)
+                    columnPicker("Pavadinimas", selection: $name)
+                    columnPicker("Techninis aprašymas (nebūtina)", selection: $specification)
+                    columnPicker("Vienetas", selection: $unit)
+                    columnPicker("Kaina", selection: $price)
+                }
+                Button("Importuoti kainyną") { importCSV() }
+            }
+            if let message { Text(message).font(.caption).textSelection(.enabled) }
+            Text("Išsaugoti įrašai: \(items.count)").font(.headline)
+            List(items) { item in
+                VStack(alignment: .leading) {
+                    Text("\(item.name) · \(item.supplier)")
+                    Text("\(item.specification) · \(item.unit) · \(NSDecimalNumber(decimal: item.unitPrice).stringValue) \(item.currency)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack { Spacer(); Button("Uždaryti") { dismiss() } }
+        }
+        .padding(22)
+        .frame(width: 720, height: 680)
+        .onAppear { reload() }
+        .onChange(of: separator) { _, _ in
+            csvText = ""
+            headers = []
+            message = "Pasikeitus skirtukui, CSV failą atverkite iš naujo."
+        }
+    }
+
+    private func columnPicker(_ label: String, selection: Binding<Int>) -> some View {
+        GridRow {
+            Text(label)
+            Picker(label, selection: selection) {
+                Text("Nepasirinkta").tag(-1)
+                ForEach(headers.indices, id: \.self) { index in
+                    Text("\(index + 1). \(headers[index])").tag(index)
+                }
+            }.labelsHidden()
+        }
+    }
+
+    private func chooseCSV() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let rows = try PriceListImport.parseCSV(text, separator: Character(separator))
+            guard let first = rows.first, rows.count > 1 else {
+                throw TenderError.invalidInput("CSV turi turėti antraštę ir duomenis.")
+            }
+            csvText = text; headers = first
+            code = -1; name = -1; specification = -1; unit = -1; price = -1
+            message = "Pasirinkite stulpelius prieš importuodami."
+        } catch { message = error.localizedDescription }
+    }
+
+    private func importCSV() {
+        do {
+            let imported = try PriceListImport.csv(
+                csvText, separator: Character(separator), supplier: supplier,
+                columns: PriceListColumns(code: code < 0 ? nil : code, name: name,
+                                          specification: specification < 0 ? nil : specification,
+                                          unit: unit, price: price)
+            )
+            try store.loadPriceList(imported)
+            headers = []; csvText = ""
+            reload()
+            message = "Importuota įrašų: \(imported.count)."
+        } catch { message = error.localizedDescription }
+    }
+
+    private func reload() {
+        do { items = try store.priceItems() }
+        catch { message = error.localizedDescription }
+    }
+}
+
+private struct CompanyProfileView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: TenderStore
+    @State private var profile = CompanyProfile()
+    @State private var errorMessage: String?
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Mano įmonė").font(.title2.bold())
+            Text("Duomenys saugomi tik šiame kompiuteryje. Įrodymų ir jų galiojimo programa dar netikrina.")
+                .font(.caption).foregroundStyle(.secondary)
+            Form {
+                TextField("Įmonės pavadinimas", text: $profile.name)
+                TextField("Įmonės kodas", text: $profile.companyCode)
+                TextField("PVM mokėtojo kodas", text: $profile.vatCode)
+                TextField("Adresas", text: $profile.address)
+                TextField("Banko rekvizitai", text: $profile.bankDetails)
+                TextField("Vadovas", text: $profile.director)
+                TextField("Kontaktiniai asmenys", text: $profile.contacts, axis: .vertical)
+                TextField("Sertifikatai ir atestatai", text: $profile.certificates, axis: .vertical)
+                TextField("Draudimai", text: $profile.insurance, axis: .vertical)
+                TextField("Įvykdyti projektai", text: $profile.projects, axis: .vertical)
+                TextField("Darbuotojų kvalifikacijos", text: $profile.qualifications, axis: .vertical)
+            }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Atšaukti") { dismiss() }
+                Button("Išsaugoti") {
+                    do { try store.saveCompanyProfile(profile); dismiss() }
+                    catch { errorMessage = error.localizedDescription }
+                }
+                .disabled(!loaded)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 620, height: 650)
+        .onAppear {
+            do { profile = try store.companyProfile(); loaded = true }
+            catch { errorMessage = error.localizedDescription }
         }
     }
 }
