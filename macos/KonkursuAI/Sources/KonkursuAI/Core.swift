@@ -216,6 +216,12 @@ struct PriceCandidate: Identifiable {
     let canSelect: Bool
 }
 
+struct PriceCandidateSnapshot {
+    let material: TenderMaterial
+    let items: [PriceItem]
+    let modelIDs: Set<String>
+}
+
 enum PriceComparison {
     private static let dimensionPattern = #"(?<![\p{L}\p{N}])([+-]?\d+(?:[.,]\d+)?)\s*(mm|cm|m)\b"#
 
@@ -382,7 +388,7 @@ final class TenderStore: ObservableObject {
     @Published private(set) var documents: [DocumentRecord] = []
     @Published private(set) var materials: [TenderMaterial] = []
     @Published private(set) var requirements: [TenderRequirement] = []
-    @Published private(set) var priceCandidatesByMaterial: [String: [PriceItem]] = [:]
+    @Published private(set) var priceCandidatesByMaterial: [String: PriceCandidateSnapshot] = [:]
     @Published private(set) var selectedTenderID: String?
     @Published private(set) var selectedSource: Evidence?
     @Published private(set) var errorMessage: String?
@@ -1269,12 +1275,19 @@ final class TenderStore: ObservableObject {
         return PriceMatch(selected: candidates.count == 1 ? candidates[0] : nil, candidates: candidates)
     }
 
-    func setPriceCandidates(_ candidates: [PriceItem], materialID: String) {
-        priceCandidatesByMaterial[materialID] = candidates
+    func setPriceCandidates(_ candidates: [PriceItem], material: TenderMaterial, modelIDs: Set<String> = []) {
+        priceCandidatesByMaterial[material.id] = PriceCandidateSnapshot(
+            material: material, items: candidates, modelIDs: modelIDs
+        )
     }
 
-    func priceCandidates(for materialID: String) -> [PriceItem] {
-        priceCandidatesByMaterial[materialID] ?? []
+    func clearPriceCandidates(materialID: String) {
+        priceCandidatesByMaterial.removeValue(forKey: materialID)
+    }
+
+    func priceCandidates(for material: TenderMaterial) -> PriceCandidateSnapshot? {
+        guard let snapshot = priceCandidatesByMaterial[material.id], snapshot.material == material else { return nil }
+        return snapshot
     }
 
     func backup(to destination: URL) throws {

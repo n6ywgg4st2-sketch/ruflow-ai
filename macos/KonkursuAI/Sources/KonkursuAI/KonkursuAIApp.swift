@@ -257,7 +257,7 @@ private struct TenderDashboard: View {
             Button {
                 startPreparation(tenderID: tender.id)
             } label: {
-                Label("Analizuoti ir paruošti pasiūlymą", systemImage: "sparkles.rectangle.stack")
+                Label("AI – paruošti visą konkursą peržiūrai", systemImage: "sparkles.rectangle.stack")
                     .font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -272,7 +272,7 @@ private struct TenderDashboard: View {
                 }
                 Text(progress.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             } else {
-                Text("Nuskaitys dokumentus, ištrauks laukus, medžiagas ir reikalavimus, patikrins tikslius kainyno kandidatus bei perskaičiuos sąmatą. Kainos ir dokumentų kopijos nepatvirtinamos automatiškai.")
+                Text("Nuskaitys dokumentus, ištrauks laukus, medžiagas ir reikalavimus, pasiūlys kainyno kandidatus bei perskaičiuos sąmatą. Kainos nepatvirtinamos ir pasiūlymo paketas automatiškai neeksportuojamas.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -587,6 +587,7 @@ private struct MaterialsSection: View {
 
     private var calculation: Result<CostEstimate, Error> {
         do {
+            try CostCalculator.validateEstimateCurrencies(store.materials)
             let inputs = try store.materials.map { item -> EstimateMaterial in
                 guard let quantityText = item.quantity,
                       let quantity = CostCalculator.parseDecimal(quantityText),
@@ -893,7 +894,7 @@ private struct MaterialEditorView: View {
     @State private var confirmSellingPrice = false
     @State private var markupPercent = ""
     @State private var vatRate = ""
-    @State private var currency = "EUR"
+    @State private var currency = ""
     @State private var errorMessage: String?
     @State private var priceMatches: [PriceCandidate] = []
     @State private var displayedQuery: PriceLookupQuery?
@@ -1004,11 +1005,14 @@ private struct MaterialEditorView: View {
             markupPercent = material.markupPercent.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             unitSellingPrice = material.unitSellingPrice.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             vatRate = material.vatRate.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
-            currency = material.currency ?? "EUR"
+            currency = material.currency ?? ""
             do {
-                priceMatches = try store.priceCandidates(for: material.id).compactMap {
-                    try PriceComparison.candidate(for: $0, name: material.name,
-                                                  specification: material.specification, unit: material.unit ?? "")
+                if let snapshot = store.priceCandidates(for: material) {
+                    priceMatches = try snapshot.items.compactMap {
+                        try PriceComparison.candidate(for: $0, name: material.name,
+                            specification: material.specification, unit: material.unit ?? "",
+                            suggestedByModel: snapshot.modelIDs.contains($0.id))
+                    }
                 }
                 displayedQuery = currentPriceQuery
             } catch { store.setError(error) }
@@ -1054,7 +1058,7 @@ private struct MaterialEditorView: View {
                 try PriceComparison.candidate(for: $0, name: name, specification: specification, unit: unit)
             }
             displayedQuery = currentPriceQuery
-            if let material { store.setPriceCandidates(priceMatches.map(\.item), materialID: material.id) }
+            if let material { store.clearPriceCandidates(materialID: material.id) }
             errorMessage = priceMatches.isEmpty
                 ? "Panašių atitikmenų nerasta. Kaina lieka neįvesta."
                 : "Paieška yra žodžių ir matmenų palyginimas, ne AI patvirtinimas. Prieš pasirinkdami patikrinkite visus parametrus."
@@ -1086,7 +1090,7 @@ private struct MaterialEditorView: View {
             guard !items.isEmpty else { throw TenderError.invalidInput("Nėra galiojančių pasirinktos valiutos kainyno įrašų.") }
             priceMatches = []
             displayedQuery = nil
-            if let material { store.setPriceCandidates([], materialID: material.id) }
+            if let material { store.clearPriceCandidates(materialID: material.id) }
             searchingWithAI = true
             aiSearchCompleted = 0
             aiSearchTotal = items.count
@@ -1123,7 +1127,7 @@ private struct MaterialEditorView: View {
         guard displayedQuery != currentPriceQuery else { return }
         priceMatches = []
         displayedQuery = nil
-        if let material { store.setPriceCandidates([], materialID: material.id) }
+        if let material { store.clearPriceCandidates(materialID: material.id) }
     }
 
     private func selectPrice(_ candidate: PriceCandidate) {
@@ -1134,14 +1138,14 @@ private struct MaterialEditorView: View {
                   try store.priceItems().contains(candidate.item) else {
                 priceMatches = []
                 displayedQuery = nil
-                if let material { store.setPriceCandidates([], materialID: material.id) }
+                if let material { store.clearPriceCandidates(materialID: material.id) }
                 errorMessage = "Kainyno įrašas pasikeitė, nebegalioja arba nebeatitinka paieškos. Ieškokite iš naujo."
                 return
             }
             unitCost = NSDecimalNumber(decimal: candidate.item.unitPrice).stringValue
             currency = candidate.item.currency
             priceMatches = []
-            if let material { store.setPriceCandidates([], materialID: material.id) }
+            if let material { store.clearPriceCandidates(materialID: material.id) }
         } catch { errorMessage = error.localizedDescription }
     }
 

@@ -28,6 +28,7 @@ struct PreparationSummary {
     var totalEstimate: Decimal?
     var isEstimateComplete: Bool
     var estimateIssue: String?
+    var priceSearchIssues: [String]
 }
 
 @MainActor
@@ -115,33 +116,57 @@ final class TenderWorkflow: ObservableObject {
                 try store.saveRequirementSuggestions(requirements, documentID: document.id)
             }
 
-            try update(.prices, "Ieškomi tekstiniai ir galimi kainyno atitikmenys; techniniai skirtumai pažymimi, kainos nepatvirtinamos.", 0.68, tenderID: tenderID)
+            try update(.prices, "Ieškomi tekstiniai ir vietinio AI kainyno atitikmenys; kainos nepatvirtinamos.", 0.68, tenderID: tenderID)
             let materials = try store.materials(for: tenderID)
             let date = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
             let priceItems = try store.priceItems()
             var exactPriceCandidateCount = 0
-            for material in materials where material.unitCost == nil {
-                guard let unit = material.unit else {
-                    store.setPriceCandidates([], materialID: material.id)
+            var priceSearchIssues: [String] = []
+            let unpriced = materials.filter { $0.unitCost == nil }
+            for (index, material) in unpriced.enumerated() {
+                try update(.prices, "Vietinis AI tikrina kainyną: \(index + 1)/\(unpriced.count), „\(material.name)“. Kainos nekeičiamos.",
+                           0.68 + 0.12 * Double(index) / Double(max(unpriced.count, 1)), tenderID: tenderID)
+                guard let unit = material.unit?.trimmingCharacters(in: .whitespacesAndNewlines), !unit.isEmpty else {
+                    store.clearPriceCandidates(materialID: material.id)
+                    priceSearchIssues.append("\(material.name): nenurodytas matavimo vienetas.")
                     continue
                 }
-                let currency = (material.currency ?? "EUR").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                let matches = try priceItems.filter {
-                    $0.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == currency
+                let currency = material.currency?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let eligible = priceItems.filter {
+                    (currency == nil || currency == "" ||
+                     $0.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == currency)
                         && ($0.validUntil.map { $0 >= date } ?? true)
-                }.compactMap {
-                    try PriceComparison.candidate(for: $0, name: material.name,
-                                                  specification: material.specification, unit: unit)
                 }
-                store.setPriceCandidates(matches.map(\.item), materialID: material.id)
+                let modelIDs: Set<String>
+                do {
+                    let modelItems = try await Task.detached(priority: .userInitiated) {
+                        try client.suggestPriceCandidates(name: material.name, specification: material.specification,
+                                                          unit: unit, items: eligible)
+                    }.value
+                    modelIDs = Set(modelItems.map(\.id))
+                } catch {
+                    modelIDs = []
+                    priceSearchIssues.append("\(material.name): AI paieška nepavyko (\(error.localizedDescription)); rodomi tik taisyklių kandidatai.")
+                }
+                guard try store.materials(for: tenderID).contains(material), try store.priceItems() == priceItems else {
+                    store.clearPriceCandidates(materialID: material.id)
+                    priceSearchIssues.append("\(material.name): pozicija arba kainynas pasikeitė; pakartokite paiešką.")
+                    continue
+                }
+                let matches = try eligible.compactMap {
+                    try PriceComparison.candidate(for: $0, name: material.name,
+                        specification: material.specification, unit: unit, suggestedByModel: modelIDs.contains($0.id))
+                }
+                store.setPriceCandidates(matches.map(\.item), material: material, modelIDs: modelIDs)
                 exactPriceCandidateCount += matches.filter { $0.status == .exact }.count
             }
 
             try update(.estimate, "Sąmata skaičiuojama programos Decimal aritmetika.", 0.82, tenderID: tenderID)
+            let currentMaterials = try store.materials(for: tenderID)
             let estimate: CostEstimate?
             let estimateIssue: String?
             do {
-                estimate = try makeEstimate(materials: materials)
+                estimate = try makeEstimate(materials: currentMaterials)
                 estimateIssue = nil
             } catch {
                 estimate = nil
@@ -151,17 +176,19 @@ final class TenderWorkflow: ObservableObject {
             try update(.forms, "Dokumentų formos parenkamos ir užpildomos tik atskirame peržiūros lange; originalai neliečiami.", 0.94, tenderID: tenderID)
             let summary = PreparationSummary(
                 documentCount: readyDocuments.count,
-                materialCount: materials.count,
+                materialCount: currentMaterials.count,
                 requirementCount: requirements.count,
                 exactPriceCandidateCount: exactPriceCandidateCount,
-                missingPriceCount: materials.filter { $0.unitCost == nil }.count,
+                missingPriceCount: currentMaterials.filter { $0.unitCost == nil }.count,
                 totalEstimate: estimate?.total,
                 isEstimateComplete: estimate?.total != nil,
-                estimateIssue: estimateIssue
+                estimateIssue: estimateIssue,
+                priceSearchIssues: priceSearchIssues
             )
             let estimateText = estimate?.total.map { "\(NSDecimalNumber(decimal: $0).stringValue) EUR" }
                 ?? "neapskaičiuota – \(estimateIssue ?? "trūksta kainų")"
-            try update(.complete, "Dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount); tikslių kainų kandidatų: \(summary.exactPriceCandidateCount); be kainos: \(summary.missingPriceCount); vidinės sąmatos preliminari suma: \(estimateText). Tai nėra patvirtinta pasiūlymo kaina.", 1, tenderID: tenderID)
+            let issueText = priceSearchIssues.isEmpty ? "" : " Kainų paieškos pastabos: " + priceSearchIssues.joined(separator: " ")
+            try update(.complete, "Dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount); tikslių kainų kandidatų: \(summary.exactPriceCandidateCount); be kainos: \(summary.missingPriceCount); vidinės sąmatos preliminari suma: \(estimateText). Tai nėra patvirtinta pasiūlymo kaina.\(issueText)", 1, tenderID: tenderID)
             return summary
         } catch {
             let original = error
@@ -244,6 +271,7 @@ final class TenderWorkflow: ObservableObject {
     }
 
     func makeEstimate(materials: [TenderMaterial]) throws -> CostEstimate {
+        try CostCalculator.validateEstimateCurrencies(materials)
         let estimateMaterials = try materials.map { item -> EstimateMaterial in
             guard let quantityText = item.quantity,
                   let quantity = CostCalculator.parseDecimal(quantityText),

@@ -82,15 +82,36 @@ struct LocalModelCheck {
                         name: "Sintetinė pozicija be kiekio", specification: "", quantity: nil, unit: nil,
                         unitCost: nil, currency: nil, vatRate: nil, status: .suggested, source: nil
                     )
-                    try store.saveMaterials([incomplete], tenderID: tenderID)
+                    let wool = TenderMaterial(
+                        id: UUID().uuidString, tenderID: tenderID, lot: nil, position: "2",
+                        name: "Mineralinė akmens vata 100 mm", specification: "lambda 0.035",
+                        quantity: "1", unit: "m2", unitCost: nil, currency: nil, vatRate: nil,
+                        status: .confirmed, source: nil
+                    )
+                    try store.saveMaterials([incomplete, wool], tenderID: tenderID)
+                    try store.loadPriceList([priceItem])
                     let workflow = TenderWorkflow(store: store)
                     let preparation = try await workflow.analyzeAndPrepare(tenderID: tenderID)
+                    guard let persistedWool = try store.materials(for: tenderID).first(where: { $0.id == wool.id }),
+                          persistedWool.unitCost == nil, persistedWool.currency == nil, !persistedWool.sellingPriceConfirmed,
+                          let matches = store.priceCandidates(for: persistedWool),
+                          matches.items.contains(where: { $0.id == priceItem.id }),
+                          matches.modelIDs.contains(priceItem.id),
+                          preparation.priceSearchIssues.contains(where: { $0.contains(incomplete.name) }) else {
+                        throw TenderError.invalidModel("Bendra analizė neišsaugojo saugaus AI pasiūlymo arba nutylėjo trūkstamą vienetą.")
+                    }
+                    var changed = persistedWool
+                    changed.specification = "lambda 0.100"
+                    guard store.priceCandidates(for: changed) == nil else {
+                        throw TenderError.invalidModel("Pakeitus poziciją pateiktas pasenęs kainyno pasiūlymas.")
+                    }
                     guard preparation.documentCount == 2, !preparation.isEstimateComplete,
                           preparation.estimateIssue?.contains("kiekį") == true,
                           workflow.preparationProgress?.stage == .complete else {
                         throw TenderError.invalidModel("Nesant kiekio nepratęsta dokumentų peržiūros eiga arba neparodyta sąmatos klaida.")
                     }
                     print("Tikra AI eiga tęsė nepriklausomus etapus, o trūkstamą kiekį aiškiai pažymėjo.")
+                    print("Bendra analizė pasiūlė AI kainyno kandidatą, neįrašė kainos ar nežinomos valiutos ir atmetė pasenusį pasiūlymą.")
                 }
             }
         } catch {

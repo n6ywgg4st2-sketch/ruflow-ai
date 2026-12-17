@@ -60,11 +60,15 @@ pažymimi. Pozicijos lange atskiras mygtukas leidžia vietiniam modeliui pasiūl
 galimus kainyno kandidatus pagal reikšmę. AI apdoroja įrašus grupėmis po dešimt,
 todėl didelių kainynų paieška gali ilgai trukti. AI nepatvirtina nei kainos,
 nei techninio atitikimo; jo pasiūlymai papildomai tikrinami taisyklėmis.
-Šie AI kandidatai laikini ir rodomi tik atvirame pozicijos lange.
+Šie AI kandidatai laikini. Atliekant bendrą analizę jie siūlomi neįkainotoms
+pozicijoms su nurodytu vienetu, o peržiūrimi pozicijos lange. Jei valiuta
+nežinoma, siūlomi įvairių valiutų kandidatai, bet pati valiuta neįrašoma.
+Pasikeitus pozicijai ar kainynui, pasenusių pasiūlymų naudoti negalima.
 Visą specifikaciją, gamintojo kodą ir galiojimą privalo patikrinti naudotojas;
 skirtingų kainos vienetų kainos automatiškai nekonvertuojamos. Automatinė
-konkurso analizė ir tiekėjų palyginimo komanda tebenaudoja tik taisykles,
-ne modelio semantinę paiešką.
+Tiekėjų palyginimo pokalbio komanda tebenaudoja tik taisykles. Bendroje
+analizėje vietinis modelis kiekvienai neįkainotai pozicijai peržiūri galiojančius
+kainyno įrašus (nurodžius valiutą, tik jos), todėl analizė gali ilgai trukti.
 
 Medžiagos savikaina saugoma atskirai nuo pardavimo kainos. Pozicijos redagavimo
 lange galima įvesti pardavimo kainą arba pasiūlyti ją iš medžiagos savikainos
@@ -73,6 +77,8 @@ rizikos išlaidų ir antkainio. Tuščios išlaidos yra nežinomos, todėl pilno
 vieneto kainos pasiūlymui reikia įrašyti visas, įskaitant nulines.
 Preliminariai bendrai sąmatai taip pat būtina aiškiai įvesti visas jos
 išlaidas, rezervą, antkainį ir PVM; nežinomi dydžiai nelaikomi nuliu.
+Ši sąmata skaičiuojama tik EUR: kitų ar nežinomų valiutų savikainos
+automatiškai nekonvertuojamos ir nesumuojamos.
 Anksčiau išsaugotus bendros sąmatos parametrus reikia peržiūrėti, nes senesnė
 versija galėjo automatiškai įrašyti numatytąsias reikšmes.
 Masinis antkainio pasiūlymas vis dar skaičiuojamas tik nuo medžiagos savikainos;

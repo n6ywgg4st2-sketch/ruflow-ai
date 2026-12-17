@@ -43,6 +43,14 @@ struct InternalProfit: Equatable {
 }
 
 enum CostCalculator {
+    static func validateEstimateCurrencies(_ materials: [TenderMaterial]) throws {
+        for material in materials where material.unitCost != nil {
+            guard material.currency?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "EUR" else {
+                throw TenderError.invalidInput("Bendra sąmata skaičiuojama tik EUR; pozicijos „\(material.name)“ savikainos valiuta nežinoma arba kitokia.")
+            }
+        }
+    }
+
     static func sellingPrice(unitCost: Decimal, markupPercent: Decimal, fractionDigits: Int = 2) throws -> Decimal {
         guard unitCost >= 0, markupPercent >= 0, (0...6).contains(fractionDigits) else {
             throw TenderError.invalidInput("Savikaina ir antkainis turi būti neneigiami; apvalinimas – nuo 0 iki 6 skaitmenų.")

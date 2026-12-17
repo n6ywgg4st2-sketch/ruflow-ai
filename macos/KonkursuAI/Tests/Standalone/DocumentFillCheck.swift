@@ -265,6 +265,14 @@ struct DocumentFillCheck {
         guard try workflow.makeEstimate(materials: [savedSaleItem]).total != nil else {
             throw TenderError.unreadable("Aiškiai įvestos nulinės išlaidos nepriimtos.")
         }
+        var foreignCurrency = savedSaleItem
+        foreignCurrency.currency = "USD"
+        var foreignCurrencyRejected = false
+        do { _ = try workflow.makeEstimate(materials: [savedSaleItem, foreignCurrency]) }
+        catch TenderError.invalidInput { foreignCurrencyRejected = true }
+        guard foreignCurrencyRejected else {
+            throw TenderError.unreadable("Skirtingų valiutų išlaidos buvo susumuotos kaip EUR.")
+        }
         var completeCosts = invalidated
         completeCosts.unitCost = 10
         completeCosts.laborCost = 2
@@ -348,6 +356,24 @@ struct DocumentFillCheck {
         func woolCandidate() throws -> PriceCandidate? {
             try PriceComparison.candidate(for: wool, name: "Mineralinė akmens vata 100 mm",
                                           specification: "lambda 0.035", unit: "m²")
+        }
+        var savedWool = saleItem
+        savedWool.name = "Mineralinė akmens vata 100 mm"
+        savedWool.specification = "lambda 0.035"
+        savedWool.unit = "m2"
+        store.setPriceCandidates([wool], material: savedWool, modelIDs: [wool.id])
+        guard let snapshot = store.priceCandidates(for: savedWool),
+              snapshot.modelIDs == [wool.id], snapshot.items == [wool] else {
+            throw TenderError.unreadable("Neišsaugotas AI pasiūlymo šaltinis.")
+        }
+        var updatedWool = savedWool
+        updatedWool.specification = "lambda 0.100"
+        guard store.priceCandidates(for: updatedWool) == nil else {
+            throw TenderError.unreadable("Pakeitus poziciją pasiūlytas pasenęs kainyno atitikmuo.")
+        }
+        store.clearPriceCandidates(materialID: savedWool.id)
+        guard store.priceCandidates(for: savedWool) == nil else {
+            throw TenderError.unreadable("Nepašalintas pasenęs kainyno pasiūlymas.")
         }
         guard let possible = try woolCandidate(), possible.status == .possible, possible.canSelect else {
             throw TenderError.unreadable("Neatpažintas galimas 100 mm ir 10 cm medžiagų atitikmuo.")

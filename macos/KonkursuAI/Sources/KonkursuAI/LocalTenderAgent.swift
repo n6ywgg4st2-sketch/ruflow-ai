@@ -195,8 +195,10 @@ struct LocalTenderAgent {
             switch action {
             case .analyzeTender, .extractMaterials:
                 let summary = try await workflow.analyzeAndPrepare(tenderID: tenderID)
+                let issues = summary.priceSearchIssues.isEmpty ? "" :
+                    " Kainų paieškos pastabos: " + summary.priceSearchIssues.joined(separator: " ")
                 response = LocalTenderActionResponse(
-                    message: "Išanalizuota dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount). Tikslių kainyno kandidatų: \(summary.exactPriceCandidateCount); be savikainos: \(summary.missingPriceCount). Kainos nepatvirtintos automatiškai.",
+                    message: "Išanalizuota dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount). Tikslių kainyno kandidatų: \(summary.exactPriceCandidateCount); be savikainos: \(summary.missingPriceCount). Kainos nepatvirtintos automatiškai.\(issues)",
                     openFormPreview: false
                 )
             case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview:
