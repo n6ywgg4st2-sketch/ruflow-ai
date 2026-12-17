@@ -61,7 +61,10 @@ atskirą dokumento kopiją:
 - XLSX: sąsaja atpažįsta vienoje eilutėje esančias vienareikšmes pozicijos,
   pavadinimo, aprašymo, vieneto, kiekio ir vieneto kainos antraštes, parodo
   lentelę ir siūlo patvirtintas savikainas tik tiksliai sutapus visiems šiems
-  duomenims. Susiejimus naudotojas peržiūri ir prideda vienu mygtuku.
+  duomenims. Darbalapių pavadinimai, tvarka ir XML failų vietos nustatomi
+  pagal darbaknygės ryšius ir analizuojant XLSX, ir jį pildant; į darbaknygę
+  neįtraukti XML failai nepildomi.
+  Susiejimus naudotojas peržiūri ir prideda vienu mygtuku.
   Neatpažintus langelius galima pasirinkti rankiniu būdu; jie jau turi egzistuoti.
   Galimi teksto, skaičiaus, sveikojo skaičiaus, valiutos, procento ir datos
   tipai. Procentas įrašomas dalimi: `0,21` reiškia 21 %, jei langelio formatas

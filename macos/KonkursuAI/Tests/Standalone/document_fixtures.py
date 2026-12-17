@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Create and independently inspect DOCX/XLSX fixtures (openpyxl, python-docx)."""
 import sys
+import stat
 from datetime import datetime
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 from xml.etree import ElementTree
 
 from docx import Document
@@ -63,12 +64,84 @@ if sys.argv[1] == "create":
                 data = ElementTree.tostring(ElementTree.fromstring(data), encoding="utf-8", xml_declaration=True)
             target.writestr(entry, data)
 
+    with ZipFile(root / "Kiekiu_ziniarastis.xlsx") as source, ZipFile(root / "nesaugus_rysys.xlsx", "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry.filename)
+            if entry.filename == "xl/_rels/workbook.xml.rels":
+                relationships = ElementTree.fromstring(data)
+                for rel in relationships:
+                    if rel.attrib.get("Target", "").endswith("/sheet1.xml"):
+                        rel.set("Target", "../workbook.xml")
+                data = ElementTree.tostring(relationships, encoding="utf-8", xml_declaration=True)
+            target.writestr(entry, data)
+
+    with ZipFile(root / "Kiekiu_ziniarastis.xlsx") as source, ZipFile(root / "simboline_nuoroda.xlsx", "w") as target:
+        for entry in source.infolist():
+            if entry.filename == "xl/worksheets/sheet1.xml":
+                link = ZipInfo(entry.filename)
+                link.create_system = 3
+                link.external_attr = (stat.S_IFLNK | 0o777) << 16
+                target.writestr(link, "sheet2.xml")
+            else:
+                target.writestr(entry, source.read(entry.filename))
+
+    with ZipFile(root / "Kiekiu_ziniarastis.xlsx") as source, ZipFile(root / "darbalapiu_rysiai.xlsx", "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry.filename)
+            if entry.filename == "xl/_rels/workbook.xml.rels":
+                relationships = ElementTree.fromstring(data)
+                for rel in relationships:
+                    if rel.attrib.get("Target", "").endswith("/sheet1.xml"):
+                        rel.set("Target", "worksheets/straipsnis.xml")
+                data = ElementTree.tostring(relationships, encoding="utf-8", xml_declaration=True)
+            elif entry.filename == "[Content_Types].xml":
+                types = ElementTree.fromstring(data)
+                for item in types:
+                    if item.attrib.get("PartName") == "/xl/worksheets/sheet1.xml":
+                        item.set("PartName", "/xl/worksheets/straipsnis.xml")
+                data = ElementTree.tostring(types, encoding="utf-8", xml_declaration=True)
+            elif entry.filename == "xl/worksheets/sheet1.xml":
+                sheet_xml = ElementTree.fromstring(data)
+                labels = {
+                    "A1": "Eil. Nr.", "B1": "Medžiagos arba darbo pavadinimas",
+                    "C1": "Techniniai duomenys", "D1": "Mato vienetas",
+                    "E1": "Projektinis kiekis", "G1": "Vieneto kaina, Eur be PVM",
+                    "H1": "Bendra suma, Eur be PVM",
+                }
+                for cell in sheet_xml.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}c"):
+                    if cell.attrib.get("r") in labels:
+                        cell.find(".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t").text = labels[cell.attrib["r"]]
+                data = ElementTree.tostring(sheet_xml, encoding="utf-8", xml_declaration=True)
+                target.writestr("xl/worksheets/straipsnis.xml", data)
+                target.writestr("xl/worksheets/sheet99.xml", data)
+                continue
+            target.writestr(entry, data)
+
     price_book = Workbook()
     prices = price_book.active
     prices.append(["Kodas", "Pavadinimas", "Aprašymas", "Vnt.", "Kaina"])
     for i in range(1, 46):
         prices.append([f"P{i:02}", f"Medžiaga {i:02}", f"Specifikacija {i:02}", "vnt.", i + .5])
     price_book.save(root / "Tiekejo_kainynas.xlsx")
+    with ZipFile(root / "Tiekejo_kainynas.xlsx") as source, ZipFile(root / "Nestandartinis_kainynas.xlsx", "w") as target:
+        for entry in source.infolist():
+            data = source.read(entry.filename)
+            if entry.filename == "xl/_rels/workbook.xml.rels":
+                relationships = ElementTree.fromstring(data)
+                for rel in relationships:
+                    if rel.attrib.get("Target", "").endswith("/sheet1.xml"):
+                        rel.set("Target", "worksheets/kainos.xml")
+                data = ElementTree.tostring(relationships, encoding="utf-8", xml_declaration=True)
+            elif entry.filename == "[Content_Types].xml":
+                types = ElementTree.fromstring(data)
+                for item in types:
+                    if item.attrib.get("PartName") == "/xl/worksheets/sheet1.xml":
+                        item.set("PartName", "/xl/worksheets/kainos.xml")
+                data = ElementTree.tostring(types, encoding="utf-8", xml_declaration=True)
+            elif entry.filename == "xl/worksheets/sheet1.xml":
+                target.writestr("xl/worksheets/kainos.xml", data)
+                continue
+            target.writestr(entry, data)
 
     spec = Document()
     spec.add_heading("Techninė specifikacija", 0)
@@ -130,6 +203,11 @@ if sys.argv[1] == "create":
     plain.add_paragraph("Įmonės kodas: 123___")
     plain.save(root / "Pasiulymo_forma_be_zymekliu.docx")
 elif sys.argv[1] == "verify":
+    custom = load_workbook(root / "darbalapiu_rysiai_uzpildytas.xlsx")
+    assert custom.sheetnames == ["Žiniaraštis", "Tipai"]
+    assert custom["Žiniaraštis"]["G2"].value == 13.75
+    assert custom["Žiniaraštis"]["H2"].value == "=E2*G2"
+    assert load_workbook(root / "darbalapiu_rysiai.xlsx")["Žiniaraštis"]["G2"].value is None
     original = load_workbook(root / "Kiekiu_ziniarastis.xlsx")
     filled = load_workbook(root / "Kiekiu_ziniarastis_uzpildytas.xlsx")
     assert filled.sheetnames == original.sheetnames

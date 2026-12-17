@@ -274,23 +274,78 @@ enum DocumentFiller {
     static func excelWorksheets(at source: URL) throws -> [ExcelWorksheet] {
         let archive = try extract(source)
         defer { try? FileManager.default.removeItem(at: archive.root) }
-        let directory = archive.root.appendingPathComponent("xl/worksheets")
-        return try FileManager.default.contentsOfDirectory(atPath: directory.path)
-            .filter { $0.range(of: #"^sheet[1-9][0-9]*\.xml$"#, options: .regularExpression) != nil }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            .map { name in
-                let number = name.dropFirst("sheet".count).dropLast(".xml".count)
-                return ExcelWorksheet(path: "xl/worksheets/\(name)", name: "Darbalapis \(number)")
+        return try excelWorksheets(in: archive.root)
+    }
+
+    private static func excelWorksheets(in root: URL) throws -> [ExcelWorksheet] {
+        let workbookURL = root.appendingPathComponent("xl/workbook.xml")
+        let relationshipsURL = root.appendingPathComponent("xl/_rels/workbook.xml.rels")
+        let workbook = try XMLDocument(contentsOf: workbookURL, options: .nodePreserveAll)
+        let relationships = try XMLDocument(contentsOf: relationshipsURL, options: .nodePreserveAll)
+        var targets: [String: String] = [:]
+        var otherRelationships = Set<String>()
+        var otherSheets = Set<String>()
+        for relationship in descendants(of: relationships, named: "Relationship") {
+            guard let id = relationship.attribute(forName: "Id")?.stringValue,
+                  let type = relationship.attribute(forName: "Type")?.stringValue,
+                  targets[id] == nil, !otherRelationships.contains(id) else {
+                throw TenderError.invalidInput("Netinkamas arba pasikartojantis Excel ryšys.")
             }
+            guard type.hasSuffix("/worksheet") else {
+                otherRelationships.insert(id)
+                if ["/chartsheet", "/dialogsheet", "/macrosheet"].contains(where: type.hasSuffix) {
+                    otherSheets.insert(id)
+                }
+                continue
+            }
+            guard relationship.attribute(forName: "TargetMode")?.stringValue?.lowercased() != "external",
+                  let target = relationship.attribute(forName: "Target")?.stringValue,
+                  let decoded = target.removingPercentEncoding,
+                  !decoded.contains(where: { "\\?#[*]".contains($0) }) else {
+                throw TenderError.invalidInput("Netinkamas Excel darbalapio ryšys.")
+            }
+            let base = root.standardizedFileURL.resolvingSymlinksInPath()
+            let url = (decoded.hasPrefix("/")
+                ? base.appendingPathComponent(String(decoded.dropFirst()))
+                : base.appendingPathComponent("xl").appendingPathComponent(decoded)).standardizedFileURL
+            let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+            let directory = base.appendingPathComponent("xl/worksheets").standardizedFileURL
+            guard directory.resolvingSymlinksInPath() == directory, resolved == url,
+                  resolved.deletingLastPathComponent() == directory,
+                  resolved.pathExtension.lowercased() == "xml",
+                  try FileManager.default.attributesOfItem(atPath: resolved.path)[.type] as? FileAttributeType == .typeRegular else {
+                throw TenderError.invalidInput("Excel darbalapio failas nerastas arba jo vieta nesaugi.")
+            }
+            targets[id] = "xl/worksheets/\(resolved.lastPathComponent)"
+        }
+        var sheets: [ExcelWorksheet] = []
+        for sheet in descendants(of: workbook, named: "sheet") {
+            guard let name = sheet.attribute(forName: "name")?.stringValue,
+                  let id = sheet.attributes?.first(where: {
+                      $0.localName == "id" && [
+                          "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                          "http://purl.oclc.org/ooxml/officeDocument/relationships"
+                      ].contains($0.uri ?? "")
+                  })?.stringValue else {
+                throw TenderError.invalidInput("Excel darbalapiui trūksta pavadinimo arba ryšio.")
+            }
+            if let path = targets[id] {
+                guard !sheets.contains(where: { $0.path == path }) else {
+                    throw TenderError.invalidInput("Keli Excel darbalapiai nurodo tą patį failą.")
+                }
+                sheets.append(ExcelWorksheet(path: path, name: name))
+            } else if !otherSheets.contains(id) {
+                throw TenderError.invalidInput("Nerastas Excel darbalapio ryšys „\(name)“.")
+            }
+        }
+        guard !sheets.isEmpty else { throw TenderError.invalidInput("Excel faile nerasta darbalapių.") }
+        return sheets
     }
 
     static func excelTableRows(at source: URL) throws -> [ExcelTableRow] {
         let archive = try extract(source)
         defer { try? FileManager.default.removeItem(at: archive.root) }
-        let sheetDirectory = archive.root.appendingPathComponent("xl/worksheets")
-        let sheetFiles = try FileManager.default.contentsOfDirectory(atPath: sheetDirectory.path)
-            .filter { $0.range(of: #"^sheet[1-9][0-9]*\.xml$"#, options: .regularExpression) != nil }
-            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sheets = try excelWorksheets(in: archive.root)
         let stringsURL = archive.root.appendingPathComponent("xl/sharedStrings.xml")
         let shared: [String]
         if FileManager.default.fileExists(atPath: stringsURL.path) {
@@ -300,13 +355,15 @@ enum DocumentFiller {
             }
         } else { shared = [] }
         let aliases: [String: Set<String>] = [
-            "position": ["pozicija", "pozicijos nr", "pozicijos numeris", "nr", "nr."],
-            "name": ["medziaga", "medziagos pavadinimas", "pavadinimas", "prekes pavadinimas"],
-            "spec": ["techninis aprasymas", "aprasymas", "specifikacija", "technine specifikacija"],
-            "unit": ["vnt", "vnt.", "matavimo vienetas", "mato vnt", "vienetas"],
-            "quantity": ["kiekis", "kiekiai"],
-            "price": ["vieneto kaina", "kaina uz vnt", "vnt kaina", "kaina"],
-            "total": ["suma", "bendra suma", "verte", "bendra kaina"]
+            "position": ["pozicija", "pozicijos nr", "pozicijos numeris", "nr", "eil nr", "eiles numeris"],
+            "name": ["medziaga", "medziagos pavadinimas", "pavadinimas", "prekes pavadinimas",
+                     "medziagos arba darbo pavadinimas", "darbo arba medziagos pavadinimas"],
+            "spec": ["techninis aprasymas", "aprasymas", "specifikacija", "technine specifikacija", "techniniai duomenys"],
+            "unit": ["vnt", "matavimo vienetas", "matavimo vnt", "mato vnt", "mato vienetas", "vienetas"],
+            "quantity": ["kiekis", "kiekiai", "projektinis kiekis"],
+            "price": ["vieneto kaina", "kaina uz vnt", "vnt kaina", "kaina",
+                      "vieneto kaina eur be pvm", "vieneto kaina be pvm"],
+            "total": ["suma", "bendra suma", "verte", "bendra kaina", "bendra suma eur be pvm"]
         ]
         func normalized(_ value: String) -> String {
             value.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "lt_LT"))
@@ -315,9 +372,8 @@ enum DocumentFiller {
         }
         let normalizedAliases = aliases.mapValues { Set($0.map(normalized)) }
         var result: [ExcelTableRow] = []
-        for filename in sheetFiles {
-            let path = "xl/worksheets/\(filename)"
-            let document = try XMLDocument(contentsOf: sheetDirectory.appendingPathComponent(filename), options: .nodePreserveAll)
+        for sheet in sheets {
+            let document = try XMLDocument(contentsOf: archive.root.appendingPathComponent(sheet.path), options: .nodePreserveAll)
             let rows = descendants(of: document, named: "row")
             var columns: [String: String] = [:]
             for row in rows {
@@ -353,7 +409,7 @@ enum DocumentFiller {
                 guard !value("position").isEmpty, !value("name").isEmpty,
                       let priceColumn = columns["price"] else { continue }
                 result.append(ExcelTableRow(
-                    worksheet: path, sheetName: "Darbalapis \(filename.dropFirst(5).dropLast(4))", row: number,
+                    worksheet: sheet.path, sheetName: sheet.name, row: number,
                     position: value("position"), name: value("name"), specification: value("spec"),
                     unit: value("unit"), quantity: value("quantity"),
                     priceCell: "\(priceColumn)\(number)", price: value("price"),
@@ -538,9 +594,10 @@ enum DocumentFiller {
         let date1904 = workbook.flatMap { descendants(of: $0, named: "workbookPr").first }?
             .attribute(forName: "date1904")?.stringValue
         let uses1904Dates = date1904 == "1" || date1904 == "true"
+        let worksheets = Set(try excelWorksheets(in: archive.root).map(\.path))
         var grouped: [String: [ExcelCellMapping]] = [:]
         for mapping in mappings {
-            guard mapping.worksheet.range(of: #"^xl/worksheets/sheet[1-9][0-9]*\.xml$"#, options: .regularExpression) != nil,
+            guard worksheets.contains(mapping.worksheet),
                   mapping.cell.range(of: #"^[A-Z]{1,3}[1-9][0-9]*$"#, options: .regularExpression) != nil else {
                 throw TenderError.invalidInput("Excel lapas arba langelio adresas netinkamas.")
             }

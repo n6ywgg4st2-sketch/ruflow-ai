@@ -180,7 +180,7 @@ final class TenderWorkflowTests: XCTestCase {
             files: [
                 "xl/worksheets/sheet1.xml": sheet,
                 "xl/worksheets/sheet2.xml": secondSheet
-            ]
+            ].merging(excelMetadata(sheetCount: 2)) { existing, _ in existing }
         )
 
         let changed = try DocumentFiller.fillExcel(
@@ -214,6 +214,7 @@ final class TenderWorkflowTests: XCTestCase {
             root: root.appendingPathComponent("xlsx-template", isDirectory: true),
             destination: source,
             files: ["xl/worksheets/sheet1.xml": sheet]
+                .merging(excelMetadata(sheetCount: 1)) { existing, _ in existing }
         )
 
         XCTAssertThrowsError(try DocumentFiller.fillExcel(
@@ -244,10 +245,9 @@ final class TenderWorkflowTests: XCTestCase {
         <row r="14"><c r="D14" s="2"/></row><row r="15"><c r="D15" s="3"/></row>
         <row r="16"><c r="D16"><f>B12*C12</f></c></row></sheetData></worksheet>
         """
-        let workbook = #"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><calcPr calcMode="manual"/></workbook>"#
         try makeArchive(root: root.appendingPathComponent("template"), destination: source, files: [
-            "xl/worksheets/sheet1.xml": sheet, "xl/workbook.xml": workbook
-        ])
+            "xl/worksheets/sheet1.xml": sheet
+        ].merging(excelMetadata(sheetCount: 1, calculation: #"<calcPr calcMode="manual"/>"#)) { existing, _ in existing })
         let sheetPath = "xl/worksheets/sheet1.xml"
         _ = try DocumentFiller.fillExcel(source: source, destination: output, mappings: [
             .init(worksheet: sheetPath, cell: "D12", value: "12,5", valueType: .decimal),
@@ -324,6 +324,7 @@ final class TenderWorkflowTests: XCTestCase {
             root: root.appendingPathComponent("supplier-xlsx", isDirectory: true),
             destination: source,
             files: ["xl/worksheets/sheet1.xml": sheet]
+                .merging(excelMetadata(sheetCount: 1)) { existing, _ in existing }
         )
         let sheets = try PriceListImport.sheets(in: source)
         let items = try PriceListImport.xlsx(
@@ -813,6 +814,19 @@ final class TenderWorkflowTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
+    }
+
+    private func excelMetadata(sheetCount: Int, calculation: String = "") -> [String: String] {
+        let sheets = (1...sheetCount).map {
+            #"<sheet name="Lapas \#($0)" sheetId="\#($0)" r:id="rId\#($0)"/>"#
+        }.joined()
+        let relationships = (1...sheetCount).map {
+            #"<Relationship Id="rId\#($0)" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet\#($0).xml"/>"#
+        }.joined()
+        return [
+            "xl/workbook.xml": #"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>\#(sheets)</sheets>\#(calculation)</workbook>"#,
+            "xl/_rels/workbook.xml.rels": #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\#(relationships)</Relationships>"#
+        ]
     }
 
     private func makeArchive(root: URL, destination: URL, files: [String: String]) throws {

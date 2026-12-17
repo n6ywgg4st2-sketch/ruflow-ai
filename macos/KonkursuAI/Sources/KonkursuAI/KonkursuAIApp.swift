@@ -1554,10 +1554,9 @@ private struct DocumentFillView: View {
                     ? "PDF neturi pildomų AcroForm laukų; tekstą galite pridėti ranka nurodytose vietose."
                     : "Rasta PDF teksto laukų: \(fields.count). Patikrinkite ir, jei reikia, pakeiskite kiekvieno lauko susiejimą."
             case "xlsx":
-                let pages = try DocumentProcessor.read(url)
                 excelWorksheets = try DocumentFiller.excelWorksheets(at: url)
                 excelRows = try DocumentFiller.excelTableRows(at: url)
-                sourceSummary = "Rasta darbalapių: \(pages.count), lentelių pozicijų: \(excelRows.count). Atsargiai patikrinkite pasiūlytus susiejimus; užpildyti ir formulių langeliai automatiškai nesiūlomi."
+                sourceSummary = "Rasta darbalapių: \(excelWorksheets.count), lentelių pozicijų: \(excelRows.count). Atsargiai patikrinkite pasiūlytus susiejimus; užpildyti ir formulių langeliai automatiškai nesiūlomi."
             default:
                 throw TenderError.invalidInput("Palaikomi tik DOCX, XLSX ir PDF šablonai.")
             }

@@ -24,6 +24,37 @@ struct DocumentFillCheck {
               rows[49].name == "Medžiaga 50", rows.allSatisfy(\.priceCellExists) else {
             throw TenderError.invalidInput("Nepavyko atpažinti 50 lentelės pozicijų.")
         }
+        let customExcel = file("darbalapiu_rysiai.xlsx")
+        let customSheets = try DocumentFiller.excelWorksheets(at: customExcel)
+        let customRows = try DocumentFiller.excelTableRows(at: customExcel)
+        guard customSheets.map(\.name) == ["Žiniaraštis", "Tipai"],
+              customSheets.first?.path == "xl/worksheets/straipsnis.xml",
+              customRows.count == 50, customRows.first?.sheetName == "Žiniaraštis" else {
+            throw TenderError.invalidInput("Netiksliai perskaityti Excel darbalapių pavadinimai ar ryšiai.")
+        }
+        let customPages = try DocumentProcessor.read(customExcel)
+        guard customPages.map(\.location) == ["Darbalapis „Žiniaraštis“", "Darbalapis „Tipai“"],
+              customPages[0].text.contains("B2: Medžiaga 01") else {
+            throw TenderError.unreadable("Dokumentų analizė neperskaitė susietų Excel darbalapių.")
+        }
+        _ = try DocumentFiller.fillExcel(source: customExcel, destination: file("darbalapiu_rysiai_uzpildytas.xlsx"), mappings: [
+            ExcelCellMapping(worksheet: "xl/worksheets/straipsnis.xml", cell: "G2", value: "13.75", valueType: .currency)
+        ])
+        do {
+            _ = try DocumentFiller.fillExcel(source: customExcel, destination: file("nesusietas_lapas.xlsx"), mappings: [
+                ExcelCellMapping(worksheet: "xl/worksheets/sheet99.xml", cell: "G2", value: "1", valueType: .currency)
+            ])
+            throw TenderError.unreadable("Nesusietas darbalapis neturėjo būti pildomas.")
+        } catch TenderError.invalidInput { }
+        do {
+            _ = try DocumentFiller.excelWorksheets(at: file("nesaugus_rysys.xlsx"))
+            throw TenderError.unreadable("Nesaugus Excel darbalapio ryšys neturėjo būti priimtas.")
+        } catch TenderError.invalidInput { }
+        do {
+            _ = try DocumentFiller.excelWorksheets(at: file("simboline_nuoroda.xlsx"))
+            throw TenderError.unreadable("Simbolinė Excel darbalapio nuoroda neturėjo būti priimta.")
+        } catch TenderError.invalidInput { }
+        print("GERAI: išsaugoti tikrieji lapų pavadinimai, nestandartiniai OOXML ryšiai ir atmestas nesusietas lapas")
         print("GERAI: atpažinta 50 XLSX lentelės pozicijų")
         setenv("KONKURSUAI_DATA_DIR", file("Duomenu_baze").path, 1)
         let store = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
@@ -40,6 +71,12 @@ struct DocumentFillCheck {
         let priceSheets = try PriceListImport.sheets(in: file("Tiekejo_kainynas.xlsx"))
         let items = try PriceListImport.xlsx(priceSheets, worksheet: 0, supplier: "Sintetinis tiekėjas",
             columns: PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4))
+        let customPriceSheets = try PriceListImport.sheets(in: file("Nestandartinis_kainynas.xlsx"))
+        let customItems = try PriceListImport.xlsx(customPriceSheets, worksheet: 0, supplier: "Sintetinis tiekėjas",
+            columns: PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4))
+        guard customItems.count == 45, customItems.first?.name == items.first?.name else {
+            throw TenderError.unreadable("Nepavyko importuoti kainyno su nestandartiniu darbalapio ryšiu.")
+        }
         try store.loadPriceList(items)
         var mappings: [ExcelCellMapping] = []
         var total = Decimal.zero

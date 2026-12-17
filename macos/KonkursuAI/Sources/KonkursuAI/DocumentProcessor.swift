@@ -87,14 +87,7 @@ enum DocumentProcessor {
         let entries = String(decoding: try unzip(url, list: true), as: UTF8.self)
             .split(whereSeparator: \.isNewline)
             .map(String.init)
-        let sheetEntries = entries
-            .filter { $0.range(of: #"^xl/worksheets/sheet\d+\.xml$"#, options: .regularExpression) != nil }
-            .sorted {
-                sheetNumber($0) < sheetNumber($1)
-            }
-        guard !sheetEntries.isEmpty else {
-            throw TenderError.unreadable("XLSX dokumente nerasta darbalapių.")
-        }
+        let sheets = try DocumentFiller.excelWorksheets(at: url)
         let shared: [String]
         if entries.contains("xl/sharedStrings.xml") {
             let reader = SharedStringsXMLReader()
@@ -107,19 +100,15 @@ enum DocumentProcessor {
             shared = []
         }
 
-        return try sheetEntries.map { entry in
+        return try sheets.map { sheet in
             let reader = WorksheetXMLReader(sharedStrings: shared)
-            let xml = try unzip(url, entry: entry)
+            let xml = try unzip(url, entry: sheet.path)
             guard XMLParser(data: xml).parse(using: reader) else {
-                throw TenderError.unreadable("XLSX darbalapio \(entry) nepavyko perskaityti.")
-            }
-            let number = sheetNumber(entry)
-            guard !reader.cells.isEmpty else {
-                return SourcePage(locationType: "sheet", location: "Darbalapis \(number)", text: "")
+                throw TenderError.unreadable("XLSX darbalapio „\(sheet.name)“ nepavyko perskaityti.")
             }
             return SourcePage(
                 locationType: "sheet",
-                location: "Darbalapis \(number)",
+                location: "Darbalapis „\(sheet.name)“",
                 text: reader.cells.joined(separator: "\n")
             )
         }
@@ -208,10 +197,6 @@ enum DocumentProcessor {
         }
     }
 
-    private static func sheetNumber(_ entry: String) -> Int {
-        let digits = entry.split(separator: "t").last?.split(separator: ".").first
-        return digits.flatMap { Int($0) } ?? 0
-    }
 }
 
 private final class WordXMLReader: NSObject, XMLParserDelegate {
