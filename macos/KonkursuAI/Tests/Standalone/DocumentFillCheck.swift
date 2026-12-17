@@ -160,6 +160,25 @@ struct DocumentFillCheck {
         }) else {
             throw TenderError.database("Agento analizės klaida neišsaugota žurnale.")
         }
+        let extractionCommands: [(String, LocalTenderAction)] = [
+            ("Surask kiekius", .extractQuantities),
+            ("Ištrauk reikalavimus", .extractRequirements),
+            ("Užpildyk konkurso laukus", .extractTenderFields)
+        ]
+        for (command, expected) in extractionCommands {
+            guard LocalTenderAgent.action(for: command) == expected else {
+                throw TenderError.invalidInput("Agentas neatpažino analizės komandos: \(command)")
+            }
+            do {
+                _ = try await LocalTenderAgent(store: store).runInteractive(expected, tenderID: pendingTender, workflow: workflow, command: command)
+                throw TenderError.unreadable("Analizės komanda be modelio neturėjo pasisekti.")
+            } catch TenderError.modelUnavailable { }
+            guard try store.agentActionHistory(tenderID: pendingTender).contains(where: {
+                $0.action == expected.rawValue && $0.status == "failed"
+            }) else {
+                throw TenderError.database("Analizės komandos klaida neišsaugota.")
+            }
+        }
         print("GERAI: laukęs dokumentas nuskaitytas, trūkstamo modelio klaida ir analizės eiga išsaugotos")
         let complianceTender = try store.createTender(title: "Įmonės duomenų patikros testas")
         let compliancePage = SourcePage(locationType: "row", location: "Eilutė 2",

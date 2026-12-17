@@ -91,13 +91,17 @@ struct LocalModelCheck {
                     try store.saveMaterials([incomplete, wool], tenderID: tenderID)
                     try store.loadPriceList([priceItem])
                     let workflow = TenderWorkflow(store: store)
-                    let preparation = try await workflow.analyzeAndPrepare(tenderID: tenderID)
+                    let preparation = try await LocalTenderAgent(store: store).runInteractive(
+                        .extractQuantities, tenderID: tenderID, workflow: workflow, command: "Surask kiekius")
                     guard let persistedWool = try store.materials(for: tenderID).first(where: { $0.id == wool.id }),
                           persistedWool.unitCost == nil, persistedWool.currency == nil, !persistedWool.sellingPriceConfirmed,
                           let matches = store.priceCandidates(for: persistedWool),
                           matches.items.contains(where: { $0.id == priceItem.id }),
                           matches.modelIDs.contains(priceItem.id),
-                          preparation.priceSearchIssues.contains(where: { $0.contains(incomplete.name) }) else {
+                          preparation.message.contains(incomplete.name),
+                          try store.agentActionHistory(tenderID: tenderID).contains(where: {
+                              $0.action == LocalTenderAction.extractQuantities.rawValue && $0.status == "completed"
+                          }) else {
                         throw TenderError.invalidModel("Bendra analizė neišsaugojo saugaus AI pasiūlymo arba nutylėjo trūkstamą vienetą.")
                     }
                     var changed = persistedWool
@@ -105,8 +109,9 @@ struct LocalModelCheck {
                     guard store.priceCandidates(for: changed) == nil else {
                         throw TenderError.invalidModel("Pakeitus poziciją pateiktas pasenęs kainyno pasiūlymas.")
                     }
-                    guard preparation.documentCount == 2, !preparation.isEstimateComplete,
-                          preparation.estimateIssue?.contains("kiekį") == true,
+                    guard preparation.message.contains("Išanalizuota dokumentų: 2"),
+                          preparation.message.contains("Vidinė sąmata nebaigta"),
+                          preparation.message.contains("kiekį"),
                           workflow.preparationProgress?.stage == .complete else {
                         throw TenderError.invalidModel("Nesant kiekio nepratęsta dokumentų peržiūros eiga arba neparodyta sąmatos klaida.")
                     }

@@ -3,6 +3,9 @@ import Foundation
 enum LocalTenderAction: String, CaseIterable {
     case analyzeTender
     case extractMaterials
+    case extractQuantities
+    case extractRequirements
+    case extractTenderFields
     case prepareExcel
     case prepareWord
     case preparePDF
@@ -20,6 +23,9 @@ enum LocalTenderAction: String, CaseIterable {
         switch self {
         case .analyzeTender: "Išanalizuoti įkeltą konkursą."
         case .extractMaterials: "Išanalizuoti konkursą ir ištraukti medžiagas."
+        case .extractQuantities: "Išanalizuoti konkursą ir pasiūlyti pozicijų kiekius."
+        case .extractRequirements: "Išanalizuoti konkursą ir pasiūlyti reikalavimus su šaltiniais."
+        case .extractTenderFields: "Išanalizuoti konkursą ir pasiūlyti laukų reikšmes su šaltiniais."
         case .prepareExcel: "Atverti Excel kopijos pildymo peržiūrą."
         case .prepareWord: "Atverti Word kopijos pildymo peržiūrą."
         case .preparePDF: "Atverti PDF kopijos pildymo peržiūrą."
@@ -69,6 +75,16 @@ struct LocalTenderAgent {
         }
         if normalized.hasPrefix("isanalizuok") && normalized.contains("konkurs") { return .analyzeTender }
         if normalized.hasPrefix("surask") && normalized.contains("medziag") { return .extractMaterials }
+        if (normalized.hasPrefix("surask") || normalized.hasPrefix("istrauk")) && normalized.contains("kiek") {
+            return .extractQuantities
+        }
+        if (normalized.hasPrefix("surask") || normalized.hasPrefix("istrauk")) && normalized.contains("reikalavim") {
+            return .extractRequirements
+        }
+        if (normalized.hasPrefix("uzpildyk") || normalized.hasPrefix("istrauk"))
+            && normalized.contains("konkurs") && normalized.contains("lauk") {
+            return .extractTenderFields
+        }
         if normalized.hasPrefix("pritaikyk") && normalized.contains("antkain") { return .calculateSellingPrices }
         if normalized.hasPrefix("sukurk") && normalized.contains("uzduot") { return .createTasks }
         if normalized.contains("reikalavim") && (normalized.contains("imone") || normalized.contains("atitink")) {
@@ -112,7 +128,8 @@ struct LocalTenderAgent {
         do {
             let result: String
             switch action {
-            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices, .createTasks:
+            case .analyzeTender, .extractMaterials, .extractQuantities, .extractRequirements, .extractTenderFields,
+                 .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices, .createTasks:
                 throw TenderError.invalidInput("Šis veiksmas vykdomas per interaktyvią darbo eigą.")
             case .detectMissingInformation:
                 let materials = try store.materials(for: tenderID)
@@ -270,12 +287,14 @@ struct LocalTenderAgent {
             let markup = try markupResult?.get()
             let response: LocalTenderActionResponse
             switch action {
-            case .analyzeTender, .extractMaterials:
+            case .analyzeTender, .extractMaterials, .extractQuantities, .extractRequirements, .extractTenderFields:
                 let summary = try await workflow.analyzeAndPrepare(tenderID: tenderID)
                 let issues = summary.priceSearchIssues.isEmpty ? "" :
                     " Kainų paieškos pastabos: " + summary.priceSearchIssues.joined(separator: " ")
+                let estimate = summary.isEstimateComplete ? "" :
+                    " Vidinė sąmata nebaigta: \(summary.estimateIssue ?? "trūksta duomenų")."
                 response = LocalTenderActionResponse(
-                    message: "Išanalizuota dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount). Tikslių kainyno kandidatų: \(summary.exactPriceCandidateCount); be savikainos: \(summary.missingPriceCount). Kainos nepatvirtintos automatiškai.\(issues)",
+                    message: "Išanalizuota dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount). Tikslių kainyno kandidatų: \(summary.exactPriceCandidateCount); be savikainos: \(summary.missingPriceCount). Kainos nepatvirtintos automatiškai.\(estimate)\(issues)",
                     openFormPreview: false
                 )
             case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview:

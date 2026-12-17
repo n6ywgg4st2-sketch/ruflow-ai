@@ -125,7 +125,8 @@ kainyno kandidatus su techninių skirtumų įspėjimais, bet nepatvirtina kainų
 neatlieka semantinės paieškos. Kiekvieno veiksmo būsena ir rezultatas saugomi vietinėje SQLite
 lentelėje `agent_actions`. Komandos atpažįstamos pagal naudotojo įvestį, ne iš
 dokumentų teksto. Registruotos analizės ir medžiagų ištraukimo komandos
-paleidžia esamą analizės eigą, o Excel, Word ir PDF komandos tik atveria
+paleidžia esamą analizės eigą; tą pačią viso konkurso eigą taip pat paleidžia
+kiekių, reikalavimų ir konkurso laukų ištraukimo komandos. Excel, Word ir PDF komandos tik atveria
 peržiūrą; eksportą naudotojas patvirtina atskirai. Kitų prašytų agento veiksmų
 registras dar nebaigtas.
 Komandos „Patikrink, ar įmonė atitinka reikalavimus“ ir „Kokių dokumentų dar
