@@ -19,13 +19,21 @@ on:
         options:
           - development
           - full
+      runner:
+        description: "Apple Silicon vykdiklis"
+        required: true
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 90
     env:
       PACKAGE: macos/KonkursuAI

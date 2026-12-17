@@ -58,6 +58,108 @@ struct DocumentFillCheck {
         print("GERAI: atpažinta 50 XLSX lentelės pozicijų")
         setenv("KONKURSUAI_DATA_DIR", file("Duomenu_baze").path, 1)
         let store = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
+        let tenderID = try store.createTender(title: "Šaltinių patikros konkursas")
+        let page1 = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris ABC-42. Kabelis 2 m. Laidas 2 m. Suma 12,5 EUR.")
+        let page2 = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris XYZ-99.")
+        let document1 = try store.importDocument(tenderID: tenderID, sourceURL: excel, pages: [page1], status: .ready)
+        let document2 = try store.importDocument(tenderID: tenderID, sourceURL: customExcel, pages: [page2], status: .ready)
+        guard let field = try store.fields(forTenderID: tenderID).first(where: { $0.key == "pirkimo_numeris" }) else {
+            throw TenderError.database("Nerastas konkurso numerio laukas.")
+        }
+        let invented = SourcePage(locationType: "row", location: "Eilutė 1", text: "Išgalvota citata.")
+        try store.saveSuggestions([
+            FieldSuggestion(key: field.key, documentID: document1.id, pages: [invented],
+                            candidates: [SuggestionCandidate(value: "Išgalvota", location: invented.location, quote: invented.text)])
+        ], tenderID: tenderID)
+        guard try store.fields(forTenderID: tenderID).first(where: { $0.key == field.key })?.value == nil else {
+            throw TenderError.unreadable("Priimta duomenų bazėje neegzistuojanti citata.")
+        }
+        try store.saveSuggestions([
+            FieldSuggestion(key: field.key, documentID: document1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "NETIKRAS", location: page1.location, quote: "ABC-42")])
+        ], tenderID: tenderID)
+        guard try store.fields(forTenderID: tenderID).first(where: { $0.key == field.key })?.value == nil else {
+            throw TenderError.unreadable("Priimta citatoje nepagrįsta lauko reikšmė.")
+        }
+        let amount = try store.createField(label: "Bandomoji suma", dataType: "Suma", instruction: "Nurodyk sumą.")
+        try store.saveSuggestions([
+            FieldSuggestion(key: amount.key, documentID: document1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "2", location: page1.location, quote: "Suma 12,5 EUR.")])
+        ], tenderID: tenderID)
+        guard try store.fields(forTenderID: tenderID).first(where: { $0.key == amount.key })?.value == nil else {
+            throw TenderError.unreadable("Didesnio skaičiaus dalis palaikyta citatoje esančia suma.")
+        }
+        try store.saveSuggestions([
+            FieldSuggestion(key: amount.key, documentID: document1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "12.50", location: page1.location, quote: "Suma 12,5 EUR.")])
+        ], tenderID: tenderID)
+        guard try store.fields(forTenderID: tenderID).first(where: { $0.key == amount.key })?.value == "12.50" else {
+            throw TenderError.unreadable("Atmesta citatoje esanti skirtingai užrašyta skaitinė reikšmė.")
+        }
+        try store.saveSuggestions([
+            FieldSuggestion(key: field.key, documentID: document1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "ABC-42", location: page1.location, quote: "ABC-42")]),
+            FieldSuggestion(key: field.key, documentID: document2.id, pages: [page2],
+                            candidates: [SuggestionCandidate(value: "XYZ-99", location: page2.location, quote: "XYZ-99")])
+        ], tenderID: tenderID)
+        guard let conflict = try store.fields(forTenderID: tenderID).first(where: { $0.key == field.key }),
+              conflict.status == .conflict, conflict.value == nil,
+              Set(conflict.candidates.map(\.value)) == Set(["ABC-42", "XYZ-99"]) else {
+            throw TenderError.unreadable("Vienoje analizėje pateiktos prieštaringos reikšmės nepažymėtos konfliktu.")
+        }
+        let autoField = try store.createField(label: "Automatiškai atnaujinamas numeris", dataType: "Tekstas", instruction: "Nurodyk numerį.")
+        try store.setFieldAutoUpdate(autoField, enabled: true)
+        try store.saveSuggestions([
+            FieldSuggestion(key: autoField.key, documentID: document1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "ABC-42", location: page1.location, quote: "ABC-42")])
+        ], tenderID: tenderID)
+        try store.saveSuggestions([
+            FieldSuggestion(key: autoField.key, documentID: document2.id, pages: [page2],
+                            candidates: [SuggestionCandidate(value: "XYZ-99", location: page2.location, quote: "XYZ-99")])
+        ], tenderID: tenderID)
+        guard let autoConflict = try store.fields(forTenderID: tenderID).first(where: { $0.key == autoField.key }),
+              autoConflict.status == .conflict, autoConflict.value == nil,
+              Set(autoConflict.candidates.map(\.value)) == Set(["ABC-42", "XYZ-99"]) else {
+            throw TenderError.unreadable("Automatinis atnaujinimas paslėpė skirtingų dokumentų konfliktą.")
+        }
+        let versionField = try store.createField(label: "Versijos numeris", dataType: "Tekstas", instruction: "Nurodyk numerį.")
+        try store.setFieldAutoUpdate(versionField, enabled: true)
+        let versionFile = file("versijos.csv")
+        try page1.text.write(to: versionFile, atomically: true, encoding: .utf8)
+        let version1 = try store.importDocument(tenderID: tenderID, sourceURL: versionFile, pages: [page1], status: .ready)
+        try store.saveSuggestions([
+            FieldSuggestion(key: versionField.key, documentID: version1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "ABC-42", location: page1.location, quote: "ABC-42")])
+        ], tenderID: tenderID)
+        try page2.text.write(to: versionFile, atomically: true, encoding: .utf8)
+        let version2 = try store.importDocument(tenderID: tenderID, sourceURL: versionFile, pages: [page2], status: .ready)
+        try store.saveSuggestions([
+            FieldSuggestion(key: versionField.key, documentID: version2.id, pages: [page2],
+                            candidates: [SuggestionCandidate(value: "XYZ-99", location: page2.location, quote: "XYZ-99")])
+        ], tenderID: tenderID)
+        guard let updatedVersion = try store.fields(forTenderID: tenderID).first(where: { $0.key == versionField.key }),
+              updatedVersion.status == .suggested, updatedVersion.value == "XYZ-99" else {
+            throw TenderError.unreadable("Naujesnės to paties dokumento versijos reikšmė nebuvo atnaujinta.")
+        }
+        let material = MaterialCandidate(lot: nil, position: nil, name: "Kabelis", specification: "", quantity: "2",
+                                         unit: "m", location: page1.location, quote: "Kabelis 2 m")
+        try store.saveMaterialSuggestions([material, material], documentID: document1.id)
+        try store.saveMaterialSuggestions([material], documentID: document1.id)
+        guard try store.materials(for: tenderID).count == 1 else {
+            throw TenderError.unreadable("Pasikartojantis vieno šaltinio medžiagos pasiūlymas išsaugotas kelis kartus.")
+        }
+        let unsupported = MaterialCandidate(lot: "4", position: "9", name: "Laidas", specification: "3x4",
+                                            quantity: "10", unit: "vnt", location: page1.location, quote: "Laidas 2 m")
+        var inventedMaterial = unsupported
+        inventedMaterial.name = "Išgalvota medžiaga"
+        try store.saveMaterialSuggestions([unsupported, inventedMaterial], documentID: document1.id)
+        let savedMaterials = try store.materials(for: tenderID)
+        guard savedMaterials.count == 2, let saved = savedMaterials.first(where: { $0.name == "Laidas" }),
+              saved.specification.isEmpty, saved.lot == nil, saved.position == nil,
+              saved.quantity == nil, saved.unit == nil else {
+            throw TenderError.unreadable("Nepagrįsti medžiagos požymiai buvo išsaugoti kaip žinomi.")
+        }
+        print("GERAI: citatos tikrinamos pagal išsaugotą dokumentą, konfliktai ir medžiagų pasikartojimai aptikti")
         var company = try store.companyProfile()
         company.name = "UAB Ąžuolas & partneriai"
         company.companyCode = "123456789"

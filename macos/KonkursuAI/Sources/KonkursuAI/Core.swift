@@ -480,30 +480,43 @@ final class TenderStore: ObservableObject {
         let tenderID = document.tenderID
         let pages = try pages(for: documentID)
         let existing = try materials(for: tenderID)
-        let items = candidates.compactMap { candidate -> TenderMaterial? in
+        var seen = Set(existing.compactMap { item -> [String]? in
+            guard let source = item.source, source.documentID == document.id else { return nil }
+            return [item.name, item.specification, source.location, source.quote]
+        })
+        let items = try candidates.compactMap { candidate -> TenderMaterial? in
+            let name = candidate.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let page = pages.first(where: { $0.location == candidate.location }),
                   !candidate.quote.isEmpty,
                   page.text.contains(candidate.quote),
-                  !candidate.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !existing.contains(where: {
-                      $0.name == candidate.name
-                          && $0.specification == candidate.specification
-                          && $0.source?.documentID == document.id
-                          && $0.source?.location == candidate.location
-                          && $0.source?.quote == candidate.quote
-                  }) else { return nil }
+                  !name.isEmpty,
+                  try Self.quoteSupports(value: name, dataType: "Tekstas", quote: candidate.quote) else { return nil }
+            let specification = candidate.specification.trimmingCharacters(in: .whitespacesAndNewlines)
+            let verifiedSpecification = try !specification.isEmpty &&
+                Self.quoteSupports(value: specification, dataType: "Tekstas", quote: candidate.quote) ? specification : ""
+            guard seen.insert([name, verifiedSpecification, candidate.location, candidate.quote]).inserted else { return nil }
+            @MainActor func verified(_ value: String?, number: Bool = false) throws -> String? {
+                guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
+                      try Self.quoteSupports(value: value, dataType: number ? "Skaičius" : "Tekstas", quote: candidate.quote) else { return nil }
+                return value
+            }
+            let quantity: String?
+            if let raw = candidate.quantity,
+               let value = CostCalculator.parseDecimal(raw), value > 0,
+               try verified(raw, number: true) != nil {
+                quantity = NSDecimalNumber(decimal: value).stringValue
+            } else {
+                quantity = nil
+            }
             return TenderMaterial(
                 id: UUID().uuidString,
                 tenderID: tenderID,
-                lot: candidate.lot,
-                position: candidate.position,
-                name: candidate.name,
-                specification: candidate.specification,
-                quantity: candidate.quantity.flatMap { raw in
-                    guard let value = CostCalculator.parseDecimal(raw), value > 0 else { return nil }
-                    return NSDecimalNumber(decimal: value).stringValue
-                },
-                unit: candidate.unit,
+                lot: try verified(candidate.lot, number: candidate.lot.flatMap(CostCalculator.parseDecimal) != nil),
+                position: try verified(candidate.position, number: candidate.position.flatMap(CostCalculator.parseDecimal) != nil),
+                name: name,
+                specification: verifiedSpecification,
+                quantity: quantity,
+                unit: try verified(candidate.unit),
                 unitCost: nil,
                 currency: nil,
                 vatRate: nil,
@@ -782,15 +795,18 @@ final class TenderStore: ObservableObject {
 
     func saveSuggestions(_ suggestions: [FieldSuggestion], tenderID: String) throws {
         let existing = try fields(for: tenderID)
+        let sourceDocuments = try documents(for: tenderID)
+        var candidatesByField: [String: [FieldCandidate]] = [:]
         for suggestion in suggestions {
             guard
-                let document = try documents(for: tenderID).first(where: { $0.id == suggestion.documentID }),
+                let document = sourceDocuments.first(where: { $0.id == suggestion.documentID }),
                 document.status == .ready
             else { continue }
             guard let field = existing.first(where: { $0.key == suggestion.key }) else { continue }
-            let candidates = suggestion.candidates.filter { candidate in
+            let sourcePages = try pages(for: document.id)
+            let candidates = try suggestion.candidates.filter { candidate in
                 guard
-                    let page = suggestion.pages.first(where: { $0.location == candidate.location }),
+                    let page = sourcePages.first(where: { $0.location == candidate.location }),
                     !candidate.quote.isEmpty,
                     !candidate.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     Self.isValid(value: candidate.value, dataType: field.dataType),
@@ -798,7 +814,7 @@ final class TenderStore: ObservableObject {
                 else {
                     return false
                 }
-                return true
+                return try Self.quoteSupports(value: candidate.value, dataType: field.dataType, quote: candidate.quote)
             }.map { candidate in
                 FieldCandidate(
                     value: candidate.value,
@@ -811,8 +827,11 @@ final class TenderStore: ObservableObject {
                     )
                 )
             }
-            guard !candidates.isEmpty else { continue }
+            candidatesByField[field.key, default: []].append(contentsOf: candidates)
+        }
 
+        for field in existing {
+            guard let candidates = candidatesByField[field.key], !candidates.isEmpty else { continue }
             var updated = field
             if field.status == .confirmed || field.isLocked {
                 updated.candidates = candidates.filter { $0.value != field.value }
@@ -833,7 +852,11 @@ final class TenderStore: ObservableObject {
                 updated.value = nil
                 updated.status = .conflict
                 updated.candidates = candidates
-            } else if field.value != nil, field.value != candidates[0].value, field.autoUpdate {
+            } else if field.value != nil, field.value != candidates[0].value, field.autoUpdate,
+                      let previous = field.source, let previousVersion = previous.version,
+                      let nextVersion = candidates[0].evidence.version,
+                      previous.filename == candidates[0].evidence.filename,
+                      nextVersion > previousVersion {
                 updated.value = candidates[0].value
                 updated.status = .suggested
                 updated.source = candidates[0].evidence
@@ -1464,6 +1487,27 @@ final class TenderStore: ObservableObject {
         value.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
+    }
+
+    private static func quoteSupports(value: String, dataType: String, quote: String) throws -> Bool {
+        let type = normalize(dataType)
+        if ["skaicius", "kiekis", "number", "quantity", "kaina", "suma", "amount", "price"].contains(type) {
+            guard let expected = CostCalculator.parseDecimal(value) else { return false }
+            let pattern = #"(?<![\p{L}\p{N}.,])[+-]?[0-9]+(?:[.,][0-9]+)?(?![\p{L}\p{N}]|[.,][0-9])"#
+            let regex = try NSRegularExpression(pattern: pattern)
+            return regex.matches(in: quote, range: NSRange(quote.startIndex..., in: quote)).contains { match in
+                guard let range = Range(match.range, in: quote),
+                      let actual = CostCalculator.parseDecimal(String(quote[range])) else { return false }
+                return actual == expected
+            }
+        }
+        func words(_ text: String) -> String {
+            let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
+            return folded.map { $0.isLetter || $0.isNumber ? $0 : " " }
+                .split(whereSeparator: { $0 == " " }).map(String.init).joined(separator: " ")
+        }
+        let wanted = words(value)
+        return !wanted.isEmpty && (" " + words(quote) + " ").contains(" " + wanted + " ")
     }
 
     private static func isValid(value: String, dataType: String) -> Bool {

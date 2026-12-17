@@ -114,8 +114,10 @@ struct LocalModelClient: Sendable {
                 Iš pateikto konkurso dokumento fragmento ištrauk tik aiškiai įvardytas medžiagų arba darbų pozicijas.
                 Nekurk pavadinimų, pozicijų, kiekių, matavimo vienetų ar techninių savybių. Kainų netrauk.
                 Nepanašių techninių charakteristikų pozicijų nejunk. Nežinomus position, lot, quantity ir unit grąžink null.
-                Kiekvienai pozicijai pateik tikslią fragmento location ir pažodinę trumpą citatą.
-                Atsakyk tik JSON: {"materials":[{"lot":null,"position":null,"name":"...","specification":"...","quantity":null,"unit":null,"location":"\(page.location)","quote":"..."}]}
+                Kai kiekis ir vienetas aiškiai nurodyti, juos ištrauk kaip atskirus tekstus, pavyzdžiui, 12 kg → "quantity":"12","unit":"kg"; nurodytą pozicijos numerį taip pat ištrauk.
+                Kiekvienai pozicijai pateik tikslią fragmento location ir pažodinę citatą, kurioje yra pavadinimas ir visos nurodytos reikšmės.
+                Pavadinimą, specifikaciją, vienetą ir citatą perrašyk tiksliai, nekeisdamas žodžių ar simbolių. Jei viena citata jų nepagrindžia, nepagrįstas reikšmes praleisk.
+                Atsakyk tik JSON pagal šią struktūrą: {"materials":[{"lot":"...","position":"...","name":"...","specification":"...","quantity":"...","unit":"...","location":"\(page.location)","quote":"..."}]}. Nepateiktų lot, position, quantity ir unit reikšmė yra null.
                 Fragmentas: \(json(["location": page.location, "text": chunk]))
                 """
                 let response: ModelMaterialsResponse = try runWithFallback(

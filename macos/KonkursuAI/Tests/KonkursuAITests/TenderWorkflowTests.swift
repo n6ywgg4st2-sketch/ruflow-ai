@@ -423,6 +423,13 @@ final class TenderWorkflowTests: XCTestCase {
 
         XCTAssertNil(store.fields.first(where: { $0.key == field.key })?.value)
         XCTAssertEqual(store.fields.first(where: { $0.key == field.key })?.status, .missing)
+
+        let fabricated = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris NETIKRAS")
+        try store.saveSuggestions([
+            FieldSuggestion(key: field.key, documentID: document.id, pages: [fabricated],
+                            candidates: [SuggestionCandidate(value: "NETIKRAS", location: fabricated.location, quote: "NETIKRAS")])
+        ], tenderID: tenderID)
+        XCTAssertNil(store.fields.first(where: { $0.key == field.key })?.value)
     }
 
     func testChangedSuggestionDoesNotOverwriteManuallyConfirmedValue() throws {
@@ -504,10 +511,13 @@ final class TenderWorkflowTests: XCTestCase {
                 key: field.key,
                 documentID: document.id,
                 pages: pages,
-                candidates: [
-                    SuggestionCandidate(value: "ABC-42", location: "Eilutė 1", quote: "ABC-42"),
-                    SuggestionCandidate(value: "XYZ-99", location: "Eilutė 1", quote: "XYZ-99")
-                ]
+                candidates: [SuggestionCandidate(value: "ABC-42", location: "Eilutė 1", quote: "ABC-42")]
+            ),
+            FieldSuggestion(
+                key: field.key,
+                documentID: document.id,
+                pages: pages,
+                candidates: [SuggestionCandidate(value: "XYZ-99", location: "Eilutė 1", quote: "XYZ-99")]
             )
         ], tenderID: tenderID)
 
@@ -535,6 +545,37 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertNil(unresolved.value)
         XCTAssertEqual(unresolved.status, .conflict)
         XCTAssertEqual(Set(unresolved.candidates.map(\.value)), ["ABC-42", "XYZ-99"])
+    }
+
+    func testAutoUpdateDoesNotHideConflictBetweenDocuments() throws {
+        let (store, tenderID, sourceFile, database) = try makeStore()
+        let secondFile = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).csv")
+        defer {
+            try? FileManager.default.removeItem(at: sourceFile)
+            try? FileManager.default.removeItem(at: secondFile)
+            try? FileManager.default.removeItem(at: database)
+        }
+        try "XYZ-99".write(to: secondFile, atomically: true, encoding: .utf8)
+        let firstPages = [SourcePage(locationType: "row", location: "Eilutė 1", text: "ABC-42")]
+        let secondPages = [SourcePage(locationType: "row", location: "Eilutė 1", text: "XYZ-99")]
+        let first = try store.importDocument(tenderID: tenderID, sourceURL: sourceFile, pages: firstPages, status: .ready)
+        let second = try store.importDocument(tenderID: tenderID, sourceURL: secondFile, pages: secondPages, status: .ready)
+        defer {
+            try? FileManager.default.removeItem(at: store.documentURL(first))
+            try? FileManager.default.removeItem(at: store.documentURL(second))
+        }
+        let field = try XCTUnwrap(store.fields.first(where: { $0.key == "pirkimo_numeris" }))
+        try store.setFieldAutoUpdate(field, enabled: true)
+        for (document, pages, value) in [(first, firstPages, "ABC-42"), (second, secondPages, "XYZ-99")] {
+            try store.saveSuggestions([
+                FieldSuggestion(key: field.key, documentID: document.id, pages: pages,
+                    candidates: [SuggestionCandidate(value: value, location: "Eilutė 1", quote: value)])
+            ], tenderID: tenderID)
+        }
+        let result = try XCTUnwrap(store.fields.first(where: { $0.key == field.key }))
+        XCTAssertNil(result.value)
+        XCTAssertEqual(result.status, .conflict)
+        XCTAssertEqual(Set(result.candidates.map(\.value)), ["ABC-42", "XYZ-99"])
     }
 
     func testManualValueMustMatchConfiguredDataType() throws {
@@ -702,7 +743,7 @@ final class TenderWorkflowTests: XCTestCase {
         var unverified = candidate
         unverified.quote = "Kabelis 4 x 4 mm²"
 
-        try store.saveMaterialSuggestions([candidate, unverified], documentID: document.id)
+        try store.saveMaterialSuggestions([candidate, candidate, unverified], documentID: document.id)
         try store.saveMaterialSuggestions([candidate], documentID: document.id)
 
         let material = try XCTUnwrap(store.materials.first)

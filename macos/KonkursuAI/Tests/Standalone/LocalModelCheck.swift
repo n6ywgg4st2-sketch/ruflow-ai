@@ -5,6 +5,7 @@ extension Bundle {
 }
 
 @main
+@MainActor
 struct LocalModelCheck {
     static func main() {
         do {
@@ -16,11 +17,16 @@ struct LocalModelCheck {
             if CommandLine.arguments.count == 4 {
                 let url = URL(fileURLWithPath: CommandLine.arguments[3])
                 let pages = try DocumentProcessor.read(url)
-                let document = DocumentRecord(id: "pdf-test", tenderID: "pdf-test", filename: url.lastPathComponent,
-                    relativePath: "", contentHash: "", version: 1, documentType: "pdf", status: .ready, error: nil)
-                let field = TenderField(id: "tender_number", key: "tender_number", label: "Konkurso numeris",
-                    dataType: "Tekstas", instruction: "Ištrauk tik konkurso numerį ir tikslią citatą.",
-                    value: nil, status: .missing, source: nil, candidates: [])
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("KonkursuAI-model-test-\(UUID().uuidString)")
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: root) }
+                setenv("KONKURSUAI_DATA_DIR", root.path, 1)
+                let store = try TenderStore(databaseURL: root.appendingPathComponent("test.sqlite3"))
+                let tenderID = try store.createTender(title: "Sintetinis AI bandymas")
+                let document = try store.importDocument(tenderID: tenderID, sourceURL: url, pages: pages, status: .ready)
+                guard let field = try store.fields(forTenderID: tenderID).first(where: { $0.key == "pirkimo_numeris" }) else {
+                    throw TenderError.database("Nerastas konkurso numerio laukas.")
+                }
                 let results = try client.extractFields(document: document, pages: pages, fields: [field])
                 guard results.contains(where: { result in
                     result.key == field.key && result.candidates.contains(where: { candidate in
@@ -31,7 +37,29 @@ struct LocalModelCheck {
                 }) else {
                     throw TenderError.invalidModel("Nepavyko iš PDF ištraukti KAI-2026 su tikslia šaltinio citata.")
                 }
-                print("Iš PDF ištrauktas konkurso numeris KAI-2026 su patikrinta šaltinio citata.")
+                try store.saveSuggestions(results, tenderID: tenderID)
+                guard let saved = try store.fields(forTenderID: tenderID).first(where: { $0.key == field.key }),
+                      saved.value == "KAI-2026", saved.status == .suggested, saved.source?.documentID == document.id else {
+                    throw TenderError.invalidModel("Modelio rezultatas neatitiko patikros arba neišsaugotas su PDF šaltiniu.")
+                }
+                print("Iš PDF ištrauktas ir su patikrinta šaltinio citata išsaugotas konkurso numeris KAI-2026.")
+                let materialText = "Pozicija 1: Varinis kabelis 3 x 2,5 mm², kiekis 4 m."
+                let materialURL = root.appendingPathComponent("medziaga.csv")
+                try materialText.write(to: materialURL, atomically: true, encoding: .utf8)
+                let materialPage = SourcePage(locationType: "row", location: "Eilutė 1", text: materialText)
+                let materialDocument = try store.importDocument(tenderID: tenderID, sourceURL: materialURL,
+                    pages: [materialPage], status: .ready)
+                let candidates = try client.extractMaterials(document: materialDocument, pages: [materialPage])
+                try store.saveMaterialSuggestions(candidates, documentID: materialDocument.id)
+                let savedMaterials = try store.materials(for: tenderID)
+                guard savedMaterials.contains(where: {
+                    $0.name.localizedCaseInsensitiveContains("kabelis")
+                        && $0.quantity == "4" && $0.unit == "m"
+                        && $0.source?.documentID == materialDocument.id
+                }) else {
+                    throw TenderError.invalidModel("Nepavyko ištraukti kabelio kiekio ir vieneto su patikrinta citata. Pasiūlyta: \(candidates); išsaugota: \(savedMaterials)")
+                }
+                print("Iš sintetinio dokumento ištrauktas kabelis, kiekis ir vienetas išsaugoti su citata.")
             }
         } catch {
             FileHandle.standardError.write(Data("AI testas nepavyko: \(error.localizedDescription)\n".utf8))

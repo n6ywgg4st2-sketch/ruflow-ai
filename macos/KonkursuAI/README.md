@@ -39,6 +39,17 @@ laukus, medžiagas ir reikalavimus, ieško tikslių kainyno kandidatų ir
 perskaičiuoja sąmatą naudodamas `Decimal`. Kainos automatiškai nepatvirtinamos;
 rankiniu būdu patvirtintos reikšmės išsaugomos.
 
+Laukų pasiūlymų citatos tikrinamos pagal išsaugotą dokumento tekstą. Reikšmė
+turi būti aptinkama citatoje; skaičiai lyginami kaip `Decimal`. Konservatyvi
+patikra gali atmesti teisingai performuluotas ar kitaip užrašytas reikšmes,
+o žodžių sutapimas savaime neįrodo jų reikšmės kontekste: naudotojas turi
+patikrinti kiekvieną pasiūlymą. Vienu metu gautos skirtingos to paties lauko
+reikšmės pažymimos konfliktu. Medžiagos pavadinimas taip pat turi būti
+citatoje; nepagrįsti kiekiai, vienetai, numeriai ir techniniai aprašymai
+neišsaugomi kaip žinomi. Įjungus automatinį atnaujinimą, naujesnė to paties
+failo versija gali atnaujinti nepatvirtintą reikšmę; kitų dokumentų
+prieštaravimai pažymimi konfliktu.
+
 „Kainynai“ priima CSV ir XLSX. XLSX importo metu naudotojas susieja pasirinktą
 darbalapį ir stulpelius, įskaitant pasirenkamą ISO arba lietuviško formato
 kainos galiojimo datą. Tiekėjų kontaktai saugomi atskiroje vietinėje SQLite
@@ -86,8 +97,10 @@ vizualus DOCX/XLSX puslapių maketo tikrinimas.
 
 ## „GitHub Actions“ surinkimas
 
-`.github/workflows/macos-build.yml` naudoja ARM64 `macos-26` runnerį, patikrina
-Xcode/Swift, vykdo XCTest ir sukuria `.app`, DMG bei ZIP artefaktus.
+`.github/workflows/macos-build.yml` pagal numatymą naudoja ARM64 `macos-26`
+vykdiklį; paleidžiant rankiniu būdu galima pasirinkti ir `macos-15`. Darbo
+eiga patikrina Xcode/Swift, vykdo XCTest ir sukuria `.app`, DMG bei ZIP
+artefaktus.
 `development` neįtraukia Qwen modelio ir leidžia tęsti, kai pasirenkami OCR
 arba llama.cpp komponentai neprieinami; jų būsena rodoma programoje.
 
