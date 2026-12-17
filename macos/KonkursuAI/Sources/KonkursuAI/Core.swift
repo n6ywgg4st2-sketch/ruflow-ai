@@ -107,6 +107,14 @@ struct RequirementCandidate: Codable, Equatable {
     var quote: String
 }
 
+struct TenderTask: Equatable, Identifiable {
+    var id: String
+    var tenderID: String
+    var requirementID: String?
+    var title: String
+    var completed: Bool
+}
+
 struct TenderRecord: Codable, Equatable, Identifiable {
     var id: String
     var title: String
@@ -390,6 +398,7 @@ final class TenderStore: ObservableObject {
     @Published private(set) var documents: [DocumentRecord] = []
     @Published private(set) var materials: [TenderMaterial] = []
     @Published private(set) var requirements: [TenderRequirement] = []
+    @Published private(set) var tasks: [TenderTask] = []
     @Published private(set) var priceCandidatesByMaterial: [String: PriceCandidateSnapshot] = [:]
     @Published private(set) var selectedTenderID: String?
     @Published private(set) var selectedSource: Evidence?
@@ -1367,11 +1376,66 @@ final class TenderStore: ObservableObject {
         let dedupeKey = "\(tenderID):\(requirementID ?? Self.normalize(title))"
         try execute(
             """
-            INSERT OR IGNORE INTO tasks(id,tender_id,requirement_id,title,status,dedupe_key,created_at)
+            INSERT INTO tasks(id,tender_id,requirement_id,title,status,dedupe_key,created_at)
             VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(nullableLiteral(requirementID)),
-            \(literal(title)), 'Atvira',\(literal(dedupeKey)),\(literal(now())));
+            \(literal(title)), 'Atvira',\(literal(dedupeKey)),\(literal(now())))
+            ON CONFLICT(dedupe_key) DO NOTHING;
             """
         )
+    }
+
+    func tasks(for tenderID: String) throws -> [TenderTask] {
+        try query("""
+            SELECT id,requirement_id,title,status FROM tasks
+            WHERE tender_id=\(literal(tenderID)) ORDER BY created_at,title;
+            """).map { row in
+                guard let id = row["id"], let title = row["title"], let status = row["status"],
+                      status == "Atvira" || status == "Atlikta" else {
+                    throw TenderError.database("Neteisinga išsaugota užduotis arba jos būsena.")
+                }
+                return TenderTask(id: id, tenderID: tenderID, requirementID: row["requirement_id"],
+                                  title: title, completed: status == "Atlikta")
+            }
+    }
+
+    func createRequirementTasks(_ proposals: [TenderRequirement], tenderID: String) throws -> Int {
+        guard !proposals.isEmpty, proposals.allSatisfy({ $0.tenderID == tenderID && $0.status != .rejected }),
+              Set(proposals.map(\.id)).count == proposals.count else {
+            throw TenderError.invalidInput("Nėra tinkamų užduočių pasiūlymų.")
+        }
+        try execute("BEGIN IMMEDIATE;")
+        let count: Int
+        do {
+            let current = try requirements(for: tenderID)
+            guard proposals.allSatisfy({ current.contains($0) }) else {
+                throw TenderError.invalidInput("Reikalavimai pasikeitė. Atnaujinkite užduočių peržiūrą.")
+            }
+            let before = try tasks(for: tenderID).count
+            for requirement in proposals {
+                try createTask(tenderID: tenderID, title: "Patikrinti: \(requirement.title)", requirementID: requirement.id)
+            }
+            count = try tasks(for: tenderID).count - before
+            try execute("COMMIT;")
+        } catch {
+            let original = error
+            do { try execute("ROLLBACK;") }
+            catch { throw TenderError.database("Užduočių kūrimo klaida: \(original.localizedDescription). Nepavyko atšaukti transakcijos: \(error.localizedDescription)") }
+            throw original
+        }
+        do { try reload() }
+        catch { throw TenderError.database("Užduotys įrašytos, bet nepavyko atnaujinti rodinio: \(error.localizedDescription)") }
+        return count
+    }
+
+    func setTaskCompleted(_ task: TenderTask, completed: Bool) throws {
+        guard task.tenderID == selectedTenderID, try tasks(for: task.tenderID).contains(task) else {
+            throw TenderError.invalidInput("Užduotis pasikeitė arba nepriklauso pasirinktam konkursui.")
+        }
+        try execute("""
+            UPDATE tasks SET status=\(literal(completed ? "Atlikta" : "Atvira"))
+            WHERE id=\(literal(task.id)) AND tender_id=\(literal(task.tenderID));
+            """)
+        try reload()
     }
 
     func setError(_ error: Error) {
@@ -1584,10 +1648,12 @@ final class TenderStore: ObservableObject {
             documents = []
             materials = []
             requirements = []
+            tasks = []
         }
         if let selectedTenderID {
             materials = try materials(for: selectedTenderID)
             requirements = try requirements(for: selectedTenderID)
+            tasks = try tasks(for: selectedTenderID)
         }
     }
 

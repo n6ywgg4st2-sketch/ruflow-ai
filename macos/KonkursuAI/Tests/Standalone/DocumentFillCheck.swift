@@ -196,6 +196,37 @@ struct DocumentFillCheck {
               }) else {
             throw TenderError.unreadable("Įmonės duomenų patikra nepateikė šaltinio ir apribojimų arba pakeitė duomenis.")
         }
+        guard let tasksAction = LocalTenderAgent.action(for: "Sukurk užduotis."),
+              tasksAction == .createTasks, tasksAction.requiresConfirmation else {
+            throw TenderError.invalidInput("Agentas neatpažino užduočių kūrimo komandos.")
+        }
+        let taskPreview = try await LocalTenderAgent(store: store).runInteractive(
+            tasksAction, tenderID: complianceTender, workflow: workflow, command: "Sukurk užduotis.")
+        guard taskPreview.taskRequirements == complianceRequirements,
+              try store.tasks(for: complianceTender).isEmpty else {
+            throw TenderError.unreadable("Užduočių peržiūra pakeitė duomenis be patvirtinimo.")
+        }
+        try store.markRequirementReviewed(complianceRequirements[0], reviewed: true)
+        do {
+            _ = try store.createRequirementTasks(complianceRequirements, tenderID: complianceTender)
+            throw TenderError.unreadable("Pasenusi užduočių peržiūra buvo priimta.")
+        } catch TenderError.invalidInput { }
+        guard try store.tasks(for: complianceTender).isEmpty else {
+            throw TenderError.unreadable("Atmesta peržiūra paliko dalines užduotis.")
+        }
+        let updatedRequirements = try store.requirements(for: complianceTender)
+        guard try store.createRequirementTasks(updatedRequirements, tenderID: complianceTender) == 2,
+              try store.createRequirementTasks(updatedRequirements, tenderID: complianceTender) == 0,
+              let firstTask = try store.tasks(for: complianceTender).first else {
+            throw TenderError.unreadable("Užduotys nesukurtos arba dubliuojamos.")
+        }
+        try store.setTaskCompleted(firstTask, completed: true)
+        guard try store.createRequirementTasks(updatedRequirements, tenderID: complianceTender) == 0,
+              try store.tasks(for: complianceTender).first(where: { $0.id == firstTask.id })?.completed == true,
+              try reopenedMappingStore.tasks(for: complianceTender).count == 2 else {
+            throw TenderError.unreadable("Užduočių būsena neišsaugota arba perrašyta pakartotinai kuriant.")
+        }
+        print("GERAI: agento užduotys kuriamos po patvirtinimo, nedubliuojamos ir atmetama pasenusi peržiūra")
         try store.saveCompanyProfile(priorProfile)
         print("GERAI: įmonės profilio duomenys palyginti su reikalavimais, atitiktis ir dokumentų galiojimas nebuvo išgalvoti")
         let tenderID = try store.createTender(title: "Šaltinių patikros konkursas")

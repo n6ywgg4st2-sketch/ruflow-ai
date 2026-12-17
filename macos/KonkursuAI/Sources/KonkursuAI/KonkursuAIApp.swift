@@ -50,6 +50,12 @@ private final class AppState: ObservableObject {
     }
 }
 
+private struct TaskProposal: Identifiable {
+    let id = UUID()
+    let tenderID: String
+    let requirements: [TenderRequirement]
+}
+
 private struct TenderDashboard: View {
     @ObservedObject var store: TenderStore
     @StateObject private var workflow: TenderWorkflow
@@ -68,6 +74,7 @@ private struct TenderDashboard: View {
     @State private var localError: String?
     @State private var draftPackagePath: String?
     @State private var requestedMarkup: String?
+    @State private var taskProposal: TaskProposal?
 
     init(store: TenderStore) {
         self.store = store
@@ -143,6 +150,9 @@ private struct TenderDashboard: View {
             FieldEditorView(store: store) { field in
                 selectedEvidence = field.source
             }
+        }
+        .sheet(item: $taskProposal) { proposal in
+            taskProposalSheet(proposal)
         }
         .alert("Naujas konkursas", isPresented: $isCreatingTender) {
             TextField("Pirkimo pavadinimas", text: $newTenderTitle)
@@ -249,6 +259,8 @@ private struct TenderDashboard: View {
                         .id(tender.id)
                         Divider()
                         requirementsSection
+                        Divider()
+                        tasksSection
                         Divider()
                         chatSection
                     }
@@ -464,6 +476,7 @@ private struct TenderDashboard: View {
                 } else if let documentID = evidence.documentID {
                     SourcePageView(documentID: documentID, evidence: evidence, store: store)
                 }
+
             } else {
                 ContentUnavailableView(
                     "Pasirinkite citatą",
@@ -474,6 +487,80 @@ private struct TenderDashboard: View {
             Spacer()
         }
         .padding(16)
+    }
+
+    private var tasksSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("Užduotys", systemImage: "checklist.checked").font(.headline)
+            if store.tasks.isEmpty {
+                Text("Užduočių nėra. Pokalbyje galite paprašyti: „Sukurk užduotis“.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(store.tasks) { task in
+                HStack {
+                    Button {
+                        do { try store.setTaskCompleted(task, completed: !task.completed) }
+                        catch { store.setError(error) }
+                    } label: {
+                        Image(systemName: task.completed ? "checkmark.square" : "square")
+                    }.buttonStyle(.plain)
+                    Text(task.title).strikethrough(task.completed)
+                    Spacer()
+                    if let requirement = store.requirements.first(where: { $0.id == task.requirementID }) {
+                        Button("Šaltinis") { selectedEvidence = requirement.source }.font(.caption)
+                    }
+                }
+            }
+        }
+    }
+
+    private func taskProposalSheet(_ proposal: TaskProposal) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Užduočių peržiūra").font(.title2.bold())
+            Text("Bus sukurtos reikalavimų patikros užduotys. Tai nepatvirtina įmonės atitikties; esamos užduotys nedubliuojamos.")
+                .font(.caption)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(proposal.requirements) { requirement in
+                        VStack(alignment: .leading) {
+                            Text("Patikrinti: \(requirement.title)")
+                            Text("\(requirement.source.filename) · \(requirement.source.location)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Spacer()
+                Button("Atšaukti") { taskProposal = nil }
+                Button("Sukurti užduotis") { createTasks(proposal) }
+            }
+        }.padding(20).frame(width: 600, height: 420)
+    }
+
+    private func createTasks(_ proposal: TaskProposal) {
+        do {
+            guard selectedTender?.id == proposal.tenderID else {
+                throw TenderError.invalidInput("Pasikeitė pasirinktas konkursas. Pakartokite užduočių peržiūrą.")
+            }
+            let eventID = try store.startAgentAction(action: LocalTenderAction.createTasks.rawValue, tenderID: proposal.tenderID)
+            let count: Int
+            do { count = try store.createRequirementTasks(proposal.requirements, tenderID: proposal.tenderID) }
+            catch {
+                let original = error
+                do { try store.finishAgentAction(id: eventID, status: "failed", result: original.localizedDescription) }
+                catch { throw TenderError.database("Užduočių kūrimo veiksmas: \(original.localizedDescription). Nepavyko išsaugoti klaidos žurnale: \(error.localizedDescription)") }
+                throw original
+            }
+            taskProposal = nil
+            let message = "Sukurta naujų užduočių: \(count). Esamos užduotys nepakeistos."
+            do { try store.finishAgentAction(id: eventID, status: "completed", result: message) }
+            catch { throw TenderError.database("\(message) Nepavyko išsaugoti veiksmo žurnale: \(error.localizedDescription)") }
+            chatAnswer = ChatAnswer(answer: message, citations: [])
+        } catch {
+            taskProposal = nil
+            store.setError(error)
+        }
     }
 
     private func importFiles(_ result: Result<[URL], Error>) {
@@ -519,6 +606,12 @@ private struct TenderDashboard: View {
                             throw TenderError.invalidInput("Pasikeitė pasirinktas konkursas. Pakartokite antkainio komandą.")
                         }
                         requestedMarkup = NSDecimalNumber(decimal: markup).stringValue
+                    }
+                    if let requirements = result.taskRequirements {
+                        guard selectedTender?.id == tenderID else {
+                            throw TenderError.invalidInput("Pasikeitė pasirinktas konkursas. Pakartokite užduočių komandą.")
+                        }
+                        taskProposal = TaskProposal(tenderID: tenderID, requirements: requirements)
                     }
                     chatAnswer = ChatAnswer(answer: result.message, citations: [])
                     return

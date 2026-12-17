@@ -14,6 +14,7 @@ enum LocalTenderAction: String, CaseIterable {
     case generateProposalPackage
     case calculateSellingPrices
     case checkCompanyCompliance
+    case createTasks
 
     var description: String {
         switch self {
@@ -30,6 +31,7 @@ enum LocalTenderAction: String, CaseIterable {
         case .generateProposalPackage: "Atverti vidinio pasiūlymo paketo juodraščio patvirtinimą."
         case .calculateSellingPrices: "Parengti antkainio pasiūlymų peržiūrą."
         case .checkCompanyCompliance: "Palyginti reikalavimus su nepatvirtintais įmonės profilio duomenimis."
+        case .createTasks: "Parengti užduočių pagal reikalavimus peržiūrą."
         }
     }
 
@@ -41,7 +43,7 @@ enum LocalTenderAction: String, CaseIterable {
     var resultSchema: String { #"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}"# }
     var requiresConfirmation: Bool {
         switch self {
-        case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices: true
+        case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices, .createTasks: true
         default: false
         }
     }
@@ -52,6 +54,7 @@ struct LocalTenderActionResponse {
     let openFormPreview: Bool
     var openDraftPackage: Bool = false
     var markupPercent: Decimal? = nil
+    var taskRequirements: [TenderRequirement]? = nil
 }
 
 @MainActor
@@ -67,6 +70,7 @@ struct LocalTenderAgent {
         if normalized.hasPrefix("isanalizuok") && normalized.contains("konkurs") { return .analyzeTender }
         if normalized.hasPrefix("surask") && normalized.contains("medziag") { return .extractMaterials }
         if normalized.hasPrefix("pritaikyk") && normalized.contains("antkain") { return .calculateSellingPrices }
+        if normalized.hasPrefix("sukurk") && normalized.contains("uzduot") { return .createTasks }
         if normalized.contains("reikalavim") && (normalized.contains("imone") || normalized.contains("atitink")) {
             return .checkCompanyCompliance
         }
@@ -108,7 +112,7 @@ struct LocalTenderAgent {
         do {
             let result: String
             switch action {
-            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices:
+            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices, .createTasks:
                 throw TenderError.invalidInput("Šis veiksmas vykdomas per interaktyvią darbo eigą.")
             case .detectMissingInformation:
                 let materials = try store.materials(for: tenderID)
@@ -293,6 +297,15 @@ struct LocalTenderAgent {
                 response = LocalTenderActionResponse(
                     message: "Parengta \(proposals.count) pozicijų peržiūra. Antkainis skaičiuojamas nuo visų įvestų išlaidų; pozicijos su trūkstamomis išlaidomis praleistos. Pakeitimus reikia patvirtinti.",
                     openFormPreview: false, markupPercent: markup
+                )
+            case .createTasks:
+                let requirements = try store.requirements(for: tenderID).filter { $0.status != .rejected }
+                guard !requirements.isEmpty else {
+                    throw TenderError.invalidInput("Nėra išsaugotų reikalavimų, pagal kuriuos galima pasiūlyti užduotis.")
+                }
+                response = LocalTenderActionResponse(
+                    message: "Parengta \(requirements.count) reikalavimų užduočių peržiūra. Užduotys kuriamos tik patvirtinus; esamos nedubliuojamos.",
+                    openFormPreview: false, taskRequirements: requirements
                 )
             case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate, .checkCompanyCompliance:
                 throw TenderError.invalidInput("Šis veiksmas turi būti vykdomas skaitymo režimu.")

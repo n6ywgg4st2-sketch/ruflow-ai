@@ -133,6 +133,9 @@ trūksta?“ pateikia išsaugotus reikalavimus su jų šaltiniais ir pagal rakta
 parinktus įmonės profilio įrašus. Tai tik peržiūros pagalba: profilio tekstas
 nėra dokumento įrodymas, o tikroji atitiktis, dokumentų buvimas ir galiojimas
 nenustatomi.
+Komanda „Sukurk užduotis“ parengia reikalavimų patikros užduočių sąrašą su
+šaltiniais. Jos įrašomos į SQLite tik po peržiūros ir patvirtinimo;
+pakartotinai kuriant esamos užduotys ir jų būsena neperrašomos.
 Versijų palyginimas parodo tik paskutinių dviejų to paties pavadinimo apdorotų
 dokumentų skirtingas teksto eilutes ir jų vietas; jis neaptinka vien formatavimo,
 eilučių eiliškumo ar pasikartojimų pasikeitimo.
