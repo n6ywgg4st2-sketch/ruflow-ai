@@ -242,6 +242,17 @@ struct DocumentFillCheck {
         guard incompleteRejected else {
             throw TenderError.unreadable("Nežinomos išlaidos buvo laikomos nulinėmis.")
         }
+        var emptyEstimateRejected = false
+        do {
+            _ = try CostCalculator.calculate(CostingInput(materials: [], labor: 0, transport: 0,
+                                                            additional: 0, reservePercent: 0,
+                                                            markupPercent: 0, vatPercent: 21))
+        } catch TenderError.invalidInput {
+            emptyEstimateRejected = true
+        }
+        guard emptyEstimateRejected else {
+            throw TenderError.unreadable("Tuščio konkurso sąmata buvo palaikyta žinoma nuline suma.")
+        }
         var completeCosts = invalidated
         completeCosts.unitCost = 10
         completeCosts.laborCost = 2

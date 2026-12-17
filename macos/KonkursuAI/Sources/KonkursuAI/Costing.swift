@@ -148,6 +148,9 @@ enum CostCalculator {
         guard (0...6).contains(input.fractionDigits) else {
             throw TenderError.invalidInput("Apvalinimo tikslumas turi būti nuo 0 iki 6 skaitmenų.")
         }
+        guard !input.materials.isEmpty else {
+            throw TenderError.invalidInput("Sąmata nežinoma: nėra medžiagų arba darbų pozicijų.")
+        }
         let costs = [input.labor, input.transport, input.additional]
         guard costs.allSatisfy({ $0 >= 0 }),
               input.reservePercent >= 0,
