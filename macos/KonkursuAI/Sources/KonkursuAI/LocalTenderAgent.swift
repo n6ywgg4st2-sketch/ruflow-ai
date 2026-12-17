@@ -12,6 +12,7 @@ enum LocalTenderAction: String, CaseIterable {
     case compareDocumentVersions
     case calculateEstimate
     case generateProposalPackage
+    case calculateSellingPrices
 
     var description: String {
         switch self {
@@ -26,14 +27,19 @@ enum LocalTenderAction: String, CaseIterable {
         case .compareDocumentVersions: "Palyginti paskutinių dokumentų versijų teksto eilutes."
         case .calculateEstimate: "Apskaičiuoti patvirtintų pozicijų sumą ir planuojamą pelną po rezervo."
         case .generateProposalPackage: "Atverti vidinio pasiūlymo paketo juodraščio patvirtinimą."
+        case .calculateSellingPrices: "Parengti antkainio pasiūlymų peržiūrą."
         }
     }
 
-    var inputSchema: String { #"{"type":"object","properties":{},"additionalProperties":false}"# }
+    var inputSchema: String {
+        self == .calculateSellingPrices
+            ? #"{"type":"object","properties":{"markup_percent":{"type":"string"}},"required":["markup_percent"],"additionalProperties":false}"#
+            : #"{"type":"object","properties":{},"additionalProperties":false}"#
+    }
     var resultSchema: String { #"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}"# }
     var requiresConfirmation: Bool {
         switch self {
-        case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage: true
+        case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices: true
         default: false
         }
     }
@@ -43,6 +49,7 @@ struct LocalTenderActionResponse {
     let message: String
     let openFormPreview: Bool
     var openDraftPackage: Bool = false
+    var markupPercent: Decimal? = nil
 }
 
 @MainActor
@@ -57,6 +64,7 @@ struct LocalTenderAgent {
         }
         if normalized.hasPrefix("isanalizuok") && normalized.contains("konkurs") { return .analyzeTender }
         if normalized.hasPrefix("surask") && normalized.contains("medziag") { return .extractMaterials }
+        if normalized.hasPrefix("pritaikyk") && normalized.contains("antkain") { return .calculateSellingPrices }
         if normalized.contains("paruosk pasiulym") { return .generateProposalPackage }
         if normalized.contains("uzpildyk") {
             if normalized.contains("excel") { return .prepareExcel }
@@ -72,12 +80,29 @@ struct LocalTenderAgent {
         return nil
     }
 
+    static func markupPercent(for command: String) throws -> Decimal {
+        let normalized = command.lowercased()
+            .folding(options: .diacriticInsensitive, locale: Locale(identifier: "lt_LT"))
+        let regex = try NSRegularExpression(pattern: #"(?<![\d.,-])(\d+(?:[.,]\d+)?)\s*(?:%|procent(?:u|ais|ai|as)?)(?!\p{L})"#)
+        let numbers = try NSRegularExpression(pattern: #"\d+(?:[.,]\d+)?"#)
+        let negative = try NSRegularExpression(pattern: #"[-−]\s*\d"#)
+        let fullRange = NSRange(normalized.startIndex..., in: normalized)
+        let matches = regex.matches(in: normalized, range: NSRange(normalized.startIndex..., in: normalized))
+        guard matches.count == 1, numbers.numberOfMatches(in: normalized, range: fullRange) == 1,
+              negative.firstMatch(in: normalized, range: fullRange) == nil,
+              let range = Range(matches[0].range(at: 1), in: normalized),
+              let value = CostCalculator.parseDecimal(String(normalized[range])), value >= 0 else {
+            throw TenderError.invalidInput("Nurodykite vieną neneigiamą antkainį procentais, pavyzdžiui, „20 procentų“.")
+        }
+        return value
+    }
+
     func run(_ action: LocalTenderAction, tenderID: String) throws -> String {
         let eventID = try store.startAgentAction(action: action.rawValue, tenderID: tenderID)
         do {
             let result: String
             switch action {
-            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage:
+            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage, .calculateSellingPrices:
                 throw TenderError.invalidInput("Šis veiksmas vykdomas per interaktyvią darbo eigą.")
             case .detectMissingInformation:
                 let materials = try store.materials(for: tenderID)
@@ -185,15 +210,20 @@ struct LocalTenderAgent {
     }
 
     func runInteractive(_ action: LocalTenderAction, tenderID: String,
-                        workflow: TenderWorkflow) async throws -> LocalTenderActionResponse {
+                        workflow: TenderWorkflow, command: String = "") async throws -> LocalTenderActionResponse {
         switch action {
         case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate:
             return LocalTenderActionResponse(message: try run(action, tenderID: tenderID), openFormPreview: false)
         default:
             break
         }
-        let eventID = try store.startAgentAction(action: action.rawValue, tenderID: tenderID)
+        let markupResult: Result<Decimal, Error>? = action == .calculateSellingPrices
+            ? Result { try Self.markupPercent(for: command) } : nil
+        let input = markupResult.flatMap { try? $0.get() }
+            .map { ["markup_percent": NSDecimalNumber(decimal: $0).stringValue] } ?? [:]
+        let eventID = try store.startAgentAction(action: action.rawValue, tenderID: tenderID, input: input)
         do {
+            let markup = try markupResult?.get()
             let response: LocalTenderActionResponse
             switch action {
             case .analyzeTender, .extractMaterials:
@@ -213,6 +243,16 @@ struct LocalTenderAgent {
                 response = LocalTenderActionResponse(
                     message: "Galutinis pasiūlymas dar neeksportuojamas. Atveriamas vidinio juodraščio patvirtinimas; be jūsų pasirinkimo failai nesukuriami.",
                     openFormPreview: false, openDraftPackage: true
+                )
+            case .calculateSellingPrices:
+                guard let markup else { throw TenderError.invalidInput("Antkainis nenurodytas.") }
+                let proposals = try CostCalculator.proposeCompleteSellingPrices(store.materials(for: tenderID), markupPercent: markup)
+                guard !proposals.isEmpty else {
+                    throw TenderError.invalidInput("Nėra nepatvirtintų pozicijų su visomis žinomomis išlaidų dedamosiomis.")
+                }
+                response = LocalTenderActionResponse(
+                    message: "Parengta \(proposals.count) pozicijų peržiūra. Antkainis skaičiuojamas nuo visų įvestų išlaidų; pozicijos su trūkstamomis išlaidomis praleistos. Pakeitimus reikia patvirtinti.",
+                    openFormPreview: false, markupPercent: markup
                 )
             case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate:
                 throw TenderError.invalidInput("Šis veiksmas turi būti vykdomas skaitymo režimu.")

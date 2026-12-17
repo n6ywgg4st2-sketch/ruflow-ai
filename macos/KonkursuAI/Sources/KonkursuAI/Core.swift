@@ -334,6 +334,7 @@ struct AgentActionEvent: Equatable {
     var status: String
     var result: String?
     var createdAt: String
+    var input: [String: String]
 }
 
 private struct AgentActionResult: Codable {
@@ -1099,14 +1100,15 @@ final class TenderStore: ObservableObject {
         try query("SELECT value FROM settings WHERE key=\(literal(key)) LIMIT 1;").first?["value"]
     }
 
-    func startAgentAction(action: String, tenderID: String) throws -> String {
+    func startAgentAction(action: String, tenderID: String, input: [String: String] = [:]) throws -> String {
         guard LocalTenderAction(rawValue: action) != nil else {
             throw TenderError.invalidInput("Veiksmas nėra registruotas.")
         }
         let id = UUID().uuidString
+        let inputJSON = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
         try execute("""
             INSERT INTO agent_actions(id,tender_id,action,input_json,status,created_at)
-            VALUES(\(literal(id)),\(literal(tenderID)),\(literal(action)),'{}','running',\(literal(now())));
+            VALUES(\(literal(id)),\(literal(tenderID)),\(literal(action)),\(literal(inputJSON)),'running',\(literal(now())));
             """)
         return id
     }
@@ -1127,16 +1129,18 @@ final class TenderStore: ObservableObject {
 
     func agentActionHistory(tenderID: String) throws -> [AgentActionEvent] {
         try query("""
-            SELECT action,status,result_json,created_at FROM agent_actions
+            SELECT action,status,input_json,result_json,created_at FROM agent_actions
             WHERE tender_id=\(literal(tenderID)) ORDER BY created_at,id;
             """).map { row in
-                guard let action = row["action"], let status = row["status"], let createdAt = row["created_at"] else {
+                guard let action = row["action"], let status = row["status"], let createdAt = row["created_at"],
+                      let inputJSON = row["input_json"] else {
                     throw TenderError.database("Agento žurnale trūksta veiksmo arba būsenos.")
                 }
                 let result = try row["result_json"].map {
                     try JSONDecoder().decode(AgentActionResult.self, from: Data($0.utf8)).message
                 }
-                return AgentActionEvent(action: action, status: status, result: result, createdAt: createdAt)
+                let input = try JSONDecoder().decode([String: String].self, from: Data(inputJSON.utf8))
+                return AgentActionEvent(action: action, status: status, result: result, createdAt: createdAt, input: input)
             }
     }
 

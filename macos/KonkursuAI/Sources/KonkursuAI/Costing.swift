@@ -95,6 +95,24 @@ enum CostCalculator {
         }
     }
 
+    static func proposeCompleteSellingPrices(_ materials: [TenderMaterial], markupPercent: Decimal) throws -> [TenderMaterial] {
+        guard markupPercent >= 0 else {
+            throw TenderError.invalidInput("Antkainis negali būti neigiamas.")
+        }
+        return try materials.compactMap { material in
+            guard material.status == .confirmed, !material.sellingPriceConfirmed,
+                  material.unitCost != nil, material.laborCost != nil, material.transportCost != nil,
+                  material.additionalCost != nil, material.overheadCost != nil, material.riskReserve != nil else {
+                return nil
+            }
+            var updated = material
+            updated.markupPercent = markupPercent
+            updated.unitSellingPrice = try completeUnitSellingPrice(updated)
+            updated.sellingPriceConfirmed = false
+            return updated
+        }
+    }
+
     static func confirmedCustomerTotal(_ materials: [TenderMaterial]) -> CustomerPriceTotal? {
         guard !materials.isEmpty else { return nil }
         var net = Decimal.zero

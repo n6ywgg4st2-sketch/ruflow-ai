@@ -81,7 +81,7 @@ išlaidas, rezervą, antkainį ir PVM; nežinomi dydžiai nelaikomi nuliu.
 automatiškai nekonvertuojamos ir nesumuojamos.
 Anksčiau išsaugotus bendros sąmatos parametrus reikia peržiūrėti, nes senesnė
 versija galėjo automatiškai įrašyti numatytąsias reikšmes.
-Masinis antkainio pasiūlymas vis dar skaičiuojamas tik nuo medžiagos savikainos;
+Rankinis masinis antkainio pasiūlymas skaičiuojamas tik nuo medžiagos savikainos;
 į jį darbo, transporto ir kitos išlaidos neįtraukiamos.
 Pardavimo kainą dokumentams reikia atskirai patvirtinti. Pakeitus poziciją,
 savikainos dedamąsias, PVM ar pardavimo kainą patvirtinimas panaikinamas. Ankstesnėms
@@ -89,6 +89,12 @@ duomenų bazėms jis nenustatomas automatiškai.
 Antkainį galima pasiūlyti kelioms nepatvirtintoms pozicijoms iš karto, o
 pardavimo kainas patvirtinti masiškai tik peržiūrėjus sąrašą. Jau patvirtintos
 kainos antkainio pasiūlymu neperrašomos.
+Komanda „Pritaikyk 20 procentų antkainį“ atveria peržiūrą, kurioje antkainis
+skaičiuojamas nuo visų žinomų vieneto išlaidų; pozicijos, kurioms trūksta
+bent vienos išlaidų dedamosios, praleidžiamos.
+Ji kainų nekeičia, kol naudotojas nepatvirtina pasiūlymų įrašymo; įrašytas
+pardavimo kainas taip pat reikia patvirtinti atskirai. Agento antkainio
+peržiūros ir įrašymo veiksmai registruojami su nurodytu procentu.
 
 Patvirtintų pozicijų suma rodoma tik kai kiekviena pozicija turi patvirtintą
 pardavimo kainą, kiekį ir vienodą valiutą; suma su PVM papildomai reikalauja

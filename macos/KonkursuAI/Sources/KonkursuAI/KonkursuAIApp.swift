@@ -67,6 +67,7 @@ private struct TenderDashboard: View {
     @State private var isAsking = false
     @State private var localError: String?
     @State private var draftPackagePath: String?
+    @State private var requestedMarkup: String?
 
     init(store: TenderStore) {
         self.store = store
@@ -242,8 +243,10 @@ private struct TenderDashboard: View {
                         MaterialsSection(
                             tenderID: tender.id,
                             store: store,
+                            requestedMarkup: $requestedMarkup,
                             onSelectEvidence: { selectedEvidence = $0 }
                         )
+                        .id(tender.id)
                         Divider()
                         requirementsSection
                         Divider()
@@ -506,10 +509,16 @@ private struct TenderDashboard: View {
             defer { isAsking = false }
             do {
                 if let action = LocalTenderAgent.action(for: question) {
-                    let result = try await LocalTenderAgent(store: store).runInteractive(action, tenderID: tenderID, workflow: workflow)
+                    let result = try await LocalTenderAgent(store: store).runInteractive(action, tenderID: tenderID, workflow: workflow, command: question)
                     if result.openFormPreview { isShowingDocumentFiller = true }
                     if result.openDraftPackage, let tender = selectedTender, tender.id == tenderID {
                         createDraftPackage(tender: tender)
+                    }
+                    if let markup = result.markupPercent {
+                        guard selectedTender?.id == tenderID else {
+                            throw TenderError.invalidInput("Pasikeitė pasirinktas konkursas. Pakartokite antkainio komandą.")
+                        }
+                        requestedMarkup = NSDecimalNumber(decimal: markup).stringValue
                     }
                     chatAnswer = ChatAnswer(answer: result.message, citations: [])
                     return
@@ -603,11 +612,13 @@ private struct PriceBatchPreview: Identifiable {
     let before: [TenderMaterial]
     let after: [TenderMaterial]
     let confirmsPrices: Bool
+    var requestedByAgent = false
 }
 
 private struct MaterialsSection: View {
     let tenderID: String
     @ObservedObject var store: TenderStore
+    @Binding var requestedMarkup: String?
     let onSelectEvidence: (Evidence) -> Void
     @State private var isEditingMaterial = false
     @State private var editingMaterial: TenderMaterial?
@@ -750,6 +761,12 @@ private struct MaterialsSection: View {
         .onChange(of: reserve) { _, value in saveCostSetting("cost_reserve", value: value) }
         .onChange(of: markup) { _, value in saveCostSetting("cost_markup", value: value) }
         .onChange(of: vat) { _, value in saveCostSetting("cost_vat", value: value) }
+        .onChange(of: requestedMarkup) { _, value in
+            guard let value else { return }
+            batchMarkup = value
+            requestedMarkup = nil
+            prepareMarkupBatch(requestedByAgent: true)
+        }
     }
 
     private func costRow(_ label: String, text: Binding<String>) -> some View {
@@ -811,18 +828,22 @@ private struct MaterialsSection: View {
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
     }
 
-    private func prepareMarkupBatch() {
+    private func prepareMarkupBatch(requestedByAgent: Bool = false) {
         do {
             guard let markup = CostCalculator.parseDecimal(batchMarkup) else {
                 throw TenderError.invalidInput("Įrašykite skaitinį antkainį.")
             }
-            let proposed = try CostCalculator.proposeSellingPrices(store.materials, markupPercent: markup)
+            let proposed = try requestedByAgent
+                ? CostCalculator.proposeCompleteSellingPrices(store.materials, markupPercent: markup)
+                : CostCalculator.proposeSellingPrices(store.materials, markupPercent: markup)
             guard !proposed.isEmpty else {
-                throw TenderError.invalidInput("Nėra nepatvirtintų pozicijų su žinoma savikaina.")
+                throw TenderError.invalidInput(requestedByAgent
+                    ? "Nėra nepatvirtintų pozicijų su visomis žinomomis išlaidų dedamosiomis."
+                    : "Nėra nepatvirtintų pozicijų su žinoma savikaina.")
             }
             let ids = Set(proposed.map(\.id))
             batchPreview = PriceBatchPreview(before: store.materials.filter { ids.contains($0.id) },
-                                             after: proposed, confirmsPrices: false)
+                                             after: proposed, confirmsPrices: false, requestedByAgent: requestedByAgent)
         } catch { store.setError(error) }
     }
 
@@ -843,17 +864,29 @@ private struct MaterialsSection: View {
                 .font(.title2.bold())
             Text(preview.confirmsPrices
                  ? "Patvirtinsite tik žemiau pateiktas kainas. Trūkstamos kainos liks nežinomos."
-                 : "Bus pakeistos tik nepatvirtintos kainos. Apskaičiuoti pasiūlymai dar nebus patvirtinti.")
+                 : preview.requestedByAgent
+                    ? "Antkainis skaičiuojamas nuo visų įvestų išlaidų. Pozicijos su trūkstamomis išlaidomis praleistos; pasiūlymų kainos dar nepatvirtintos."
+                    : "Bus pakeistos tik nepatvirtintos kainos. Apskaičiuoti pasiūlymai dar nebus patvirtinti.")
                 .font(.caption)
+            if !preview.confirmsPrices, let markup = preview.after.first?.markupPercent {
+                Text("Antkainis: \(money(markup)) %").font(.caption.bold())
+            }
             ScrollView {
                 ForEach(preview.after) { item in
                     let oldPrice = preview.before.first(where: { $0.id == item.id })?.unitSellingPrice
-                    HStack {
+                    VStack(alignment: .leading) {
                         Text(item.name)
-                        Spacer()
-                        Text("Savikaina: \(item.unitCost.map(money) ?? "–")")
-                        Text("Buvo: \(oldPrice.map(money) ?? "–")")
-                        Text("Siūloma: \(item.unitSellingPrice.map(money) ?? "–") \(item.currency ?? "")")
+                        HStack {
+                            Text("Medžiaga: \(item.unitCost.map(money) ?? "–")")
+                            if preview.requestedByAgent,
+                               let labor = item.laborCost, let transport = item.transportCost,
+                               let additional = item.additionalCost, let overhead = item.overheadCost,
+                               let risk = item.riskReserve {
+                                Text("Kitos išlaidos: \(money(labor + transport + additional + overhead + risk))")
+                            }
+                            Text("Buvo: \(oldPrice.map(money) ?? "–")")
+                            Text("Siūloma: \(item.unitSellingPrice.map(money) ?? "–") \(item.currency ?? "")")
+                        }
                     }.font(.caption)
                 }
             }
@@ -861,17 +894,47 @@ private struct MaterialsSection: View {
                 Spacer()
                 Button("Atšaukti") { batchPreview = nil }
                 Button(preview.confirmsPrices ? "Patvirtinti kainas" : "Pritaikyti pasiūlymus") {
-                    do {
-                        let current = try store.materials(for: tenderID)
-                        guard preview.before.allSatisfy({ old in current.first(where: { $0.id == old.id }) == old }) else {
-                            throw TenderError.invalidInput("Pozicijos pasikeitė. Atnaujinkite peržiūrą prieš patvirtindami.")
-                        }
-                        try store.saveMaterials(preview.after, tenderID: tenderID, confirmSellingPrices: preview.confirmsPrices)
-                        batchPreview = nil
-                    } catch { store.setError(error) }
+                    applyPriceBatch(preview)
                 }
             }
         }.padding(20).frame(width: 550, height: 420)
+    }
+
+    private func applyPriceBatch(_ preview: PriceBatchPreview) {
+        do {
+            let current = try store.materials(for: tenderID)
+            guard preview.before.allSatisfy({ old in current.first(where: { $0.id == old.id }) == old }) else {
+                throw TenderError.invalidInput("Pozicijos pasikeitė. Atnaujinkite peržiūrą prieš patvirtindami.")
+            }
+            let eventID: String?
+            if preview.requestedByAgent, let markup = preview.after.first?.markupPercent {
+                eventID = try store.startAgentAction(action: LocalTenderAction.calculateSellingPrices.rawValue,
+                    tenderID: tenderID, input: ["markup_percent": NSDecimalNumber(decimal: markup).stringValue])
+            } else {
+                eventID = nil
+            }
+            do {
+                try store.saveMaterials(preview.after, tenderID: tenderID, confirmSellingPrices: preview.confirmsPrices)
+            } catch {
+                let original = error
+                if let eventID {
+                    do { try store.finishAgentAction(id: eventID, status: "failed", result: original.localizedDescription) }
+                    catch {
+                        throw TenderError.database("Kainų pakeisti nepavyko: \(original.localizedDescription). Nepavyko išsaugoti klaidos žurnale: \(error.localizedDescription)")
+                    }
+                }
+                throw original
+            }
+            batchPreview = nil
+            if let eventID {
+                do {
+                    try store.finishAgentAction(id: eventID, status: "completed",
+                        result: "Naudotojas patvirtino \(preview.after.count) antkainio pasiūlymų įrašymą. Pardavimo kainos dar nepatvirtintos.")
+                } catch {
+                    throw TenderError.database("Kainų pasiūlymai įrašyti, bet nepavyko išsaugoti veiksmo žurnale: \(error.localizedDescription)")
+                }
+            }
+        } catch { store.setError(error) }
     }
 
     private func amount(_ text: String, field: String) throws -> Decimal {

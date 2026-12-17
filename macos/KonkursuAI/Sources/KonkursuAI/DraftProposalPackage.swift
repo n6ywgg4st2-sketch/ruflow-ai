@@ -96,7 +96,8 @@ enum DraftProposalPackage {
             let actionLines = actions.map { event in
                 let action = LocalTenderAction(rawValue: event.action)?.description ?? event.action
                 let state = event.status == "completed" ? "baigta" : event.status == "failed" ? "klaida" : "vykdoma"
-                return "\(event.createdAt) | \(action) | \(state)\n\(event.result ?? "Rezultato dar nėra.")"
+                let input = event.input.keys.sorted().map { "\($0): \(event.input[$0] ?? "")" }.joined(separator: ", ")
+                return "\(event.createdAt) | \(action) | \(state)\(input.isEmpty ? "" : " | \(input)")\n\(event.result ?? "Rezultato dar nėra.")"
             }
             try write(warning + "VIDINIS AGENTO ŽURNALAS (būsena paketo kūrimo metu).\n\n"
                       + (actionLines.isEmpty ? "Užregistruotų veiksmų nėra." : actionLines.joined(separator: "\n\n"))

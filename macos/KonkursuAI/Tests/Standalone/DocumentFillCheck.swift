@@ -510,6 +510,72 @@ struct DocumentFillCheck {
         guard try CostCalculator.proposeSellingPrices(withProtected, markupPercent: 20).count == 44 else {
             throw TenderError.unreadable("Masinis antkainis pakeitė patvirtintą kainą.")
         }
+        let markupTenderID = try store.createTender(title: "Agento antkainio testas")
+        var proposedItem = saleMaterials[0]
+        proposedItem.id = UUID().uuidString
+        proposedItem.tenderID = markupTenderID
+        proposedItem.unitCost = 10
+        proposedItem.laborCost = 2
+        proposedItem.transportCost = 3
+        proposedItem.additionalCost = 4
+        proposedItem.overheadCost = 5
+        proposedItem.riskReserve = 6
+        proposedItem.unitSellingPrice = nil
+        proposedItem.sellingPriceConfirmed = false
+        var confirmedItem = saleMaterials[1]
+        confirmedItem.id = UUID().uuidString
+        confirmedItem.tenderID = markupTenderID
+        var incompleteItem = saleMaterials[2]
+        incompleteItem.id = UUID().uuidString
+        incompleteItem.tenderID = markupTenderID
+        incompleteItem.unitSellingPrice = nil
+        try store.saveMaterials([proposedItem, confirmedItem, incompleteItem], tenderID: markupTenderID)
+        try store.saveMaterials([confirmedItem], tenderID: markupTenderID, confirmSellingPrices: true)
+        let originalMarkupMaterials = try store.materials(for: markupTenderID)
+        let markupCommand = "Pritaikyk 20 procentų antkainį."
+        guard let markupAction = LocalTenderAgent.action(for: markupCommand),
+              markupAction == .calculateSellingPrices, markupAction.requiresConfirmation,
+              try LocalTenderAgent.markupPercent(for: "Pritaikyk 20,5% antkainį") == Decimal(string: "20.5") else {
+            throw TenderError.invalidInput("Agentas neteisingai atpažino antkainio komandą.")
+        }
+        let markupAgent = LocalTenderAgent(store: store)
+        let markupPreview = try await markupAgent.runInteractive(markupAction, tenderID: markupTenderID,
+                                                                  workflow: workflow, command: markupCommand)
+        guard markupPreview.markupPercent == 20,
+              try store.materials(for: markupTenderID) == originalMarkupMaterials,
+              try store.agentActionHistory(tenderID: markupTenderID).contains(where: {
+                  $0.action == markupAction.rawValue && $0.status == "completed" && $0.input["markup_percent"] == "20"
+              }) else {
+            throw TenderError.unreadable("Agento peržiūra pakeitė kainas arba neišsaugojo antkainio žurnale.")
+        }
+        let invalidMarkupCommands = ["Pritaikyk -20% antkainį", "Pritaikyk - 20% antkainį",
+                                     "Pritaikyk 20 ir 30% antkainį", "Pritaikyk 1e3% antkainį",
+                                     "Pritaikyk antkainį"]
+        for invalidCommand in invalidMarkupCommands {
+            do {
+                _ = try await markupAgent.runInteractive(markupAction, tenderID: markupTenderID,
+                                                          workflow: workflow, command: invalidCommand)
+                throw TenderError.unreadable("Neteisinga antkainio komanda buvo priimta: \(invalidCommand)")
+            } catch TenderError.invalidInput { }
+        }
+        let markupEvents = try store.agentActionHistory(tenderID: markupTenderID)
+        guard markupEvents.filter({ $0.action == markupAction.rawValue && $0.status == "failed" }).count == invalidMarkupCommands.count,
+              try store.materials(for: markupTenderID) == originalMarkupMaterials else {
+            throw TenderError.unreadable("Neteisingos komandos pakeitė kainas arba nebuvo užregistruotos.")
+        }
+        let approvedProposals = try CostCalculator.proposeCompleteSellingPrices(originalMarkupMaterials, markupPercent: 20)
+        guard approvedProposals.count == 1, approvedProposals[0].id == proposedItem.id else {
+            throw TenderError.unreadable("Nepilnas arba jau patvirtintas pozicijas pasiūlyta perskaičiuoti.")
+        }
+        try store.saveMaterials(approvedProposals, tenderID: markupTenderID)
+        let savedMarkupMaterials = try store.materials(for: markupTenderID)
+        guard let savedProposal = savedMarkupMaterials.first(where: { $0.id == proposedItem.id }),
+              savedProposal.unitSellingPrice == 36, !savedProposal.sellingPriceConfirmed,
+              savedMarkupMaterials.first(where: { $0.id == confirmedItem.id }) ==
+                  originalMarkupMaterials.first(where: { $0.id == confirmedItem.id }) else {
+            throw TenderError.unreadable("Antkainio patvirtinimas pakeitė patvirtintą kainą arba neteisingai išsaugojo pasiūlymą.")
+        }
+        print("GERAI: agento antkainio peržiūra kainų nekeičia, klaidos registruojamos, patvirtinta kaina apsaugota")
         print("GERAI: importuotas XLSX kainynas; 45 tikslūs SQLite atitikmenys, 5 trūkstami, suma 31912,50 EUR")
         try store.saveMaterials(saleMaterials, tenderID: tenderID)
         try store.saveMaterials(saleMaterials.filter { $0.unitSellingPrice != nil }, tenderID: tenderID, confirmSellingPrices: true)
