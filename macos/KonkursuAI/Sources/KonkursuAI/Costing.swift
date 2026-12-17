@@ -37,12 +37,38 @@ struct CustomerPriceTotal: Equatable {
     var total: Decimal?
 }
 
+struct InternalProfit: Equatable {
+    var currency: String
+    var amount: Decimal
+}
+
 enum CostCalculator {
     static func sellingPrice(unitCost: Decimal, markupPercent: Decimal, fractionDigits: Int = 2) throws -> Decimal {
         guard unitCost >= 0, markupPercent >= 0, (0...6).contains(fractionDigits) else {
             throw TenderError.invalidInput("Savikaina ir antkainis turi būti neneigiami; apvalinimas – nuo 0 iki 6 skaitmenų.")
         }
         return round(unitCost * (1 + markupPercent / 100), digits: fractionDigits)
+    }
+
+    static func completeUnitSellingPrice(_ material: TenderMaterial) throws -> Decimal {
+        try completeUnitSellingPrice(unitCost: material.unitCost, labor: material.laborCost,
+                                     transport: material.transportCost, additional: material.additionalCost,
+                                     overhead: material.overheadCost, risk: material.riskReserve,
+                                     markup: material.markupPercent)
+    }
+
+    static func completeUnitSellingPrice(unitCost: Decimal?, labor: Decimal?, transport: Decimal?,
+                                         additional: Decimal?, overhead: Decimal?, risk: Decimal?,
+                                         markup: Decimal?) throws -> Decimal {
+        guard let materialCost = unitCost, let labor, let transport, let additional,
+              let overhead, let risk, let markup else {
+            throw TenderError.invalidInput("Įrašykite visas vieneto išlaidas ir antkainį; nežinomos reikšmės nelaikomos nuliu.")
+        }
+        guard [materialCost, labor, transport, additional, overhead, risk, markup].allSatisfy({ $0 >= 0 }) else {
+            throw TenderError.invalidInput("Išlaidos ir antkainis negali būti neigiami.")
+        }
+        return try sellingPrice(unitCost: materialCost + labor + transport + additional + overhead + risk,
+                                markupPercent: markup)
     }
 
     static func proposeSellingPrices(_ materials: [TenderMaterial], markupPercent: Decimal) throws -> [TenderMaterial] {
@@ -56,6 +82,7 @@ enum CostCalculator {
             var updated = material
             updated.unitSellingPrice = try sellingPrice(unitCost: cost, markupPercent: markupPercent)
             updated.sellingPriceConfirmed = false
+            updated.markupPercent = markupPercent
             return updated
         }
     }
@@ -85,6 +112,22 @@ enum CostCalculator {
         guard let currency else { return nil }
         return CustomerPriceTotal(currency: currency, net: net, vat: hasAllVAT ? vat : nil,
                                   total: hasAllVAT ? net + vat : nil)
+    }
+
+    static func confirmedInternalProfit(_ materials: [TenderMaterial]) -> InternalProfit? {
+        guard let total = confirmedCustomerTotal(materials) else { return nil }
+        var costs = Decimal.zero
+        for material in materials {
+            guard let quantityText = material.quantity, let quantity = parseDecimal(quantityText),
+                  let unitCost = material.unitCost, let labor = material.laborCost,
+                  let transport = material.transportCost, let additional = material.additionalCost,
+                  let overhead = material.overheadCost, let risk = material.riskReserve,
+                  [unitCost, labor, transport, additional, overhead, risk].allSatisfy({ $0 >= 0 }) else {
+                return nil
+            }
+            costs += round((unitCost + labor + transport + additional + overhead + risk) * quantity, digits: 2)
+        }
+        return InternalProfit(currency: total.currency, amount: total.net - costs)
     }
 
     static func parseDecimal(_ rawValue: String) -> Decimal? {

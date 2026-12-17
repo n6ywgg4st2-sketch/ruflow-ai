@@ -71,6 +71,12 @@ struct TenderMaterial: Codable, Equatable, Identifiable {
     var source: Evidence?
     var unitSellingPrice: Decimal? = nil
     var sellingPriceConfirmed: Bool = false
+    var laborCost: Decimal? = nil
+    var transportCost: Decimal? = nil
+    var additionalCost: Decimal? = nil
+    var overheadCost: Decimal? = nil
+    var riskReserve: Decimal? = nil
+    var markupPercent: Decimal? = nil
 }
 
 struct MaterialCandidate: Codable, Equatable {
@@ -193,6 +199,124 @@ struct SupplierRecord: Codable, Equatable, Identifiable {
 struct PriceMatch: Equatable {
     var selected: PriceItem?
     var candidates: [PriceItem]
+}
+
+enum PriceCandidateStatus: String {
+    case exact = "Tikslus tekstinis atitikmuo"
+    case possible = "Galimas atitikmuo"
+    case mismatch = "Techninis arba vieneto neatitikimas"
+    case missing = "Trūksta informacijos"
+}
+
+struct PriceCandidate: Identifiable {
+    var id: String { item.id }
+    let item: PriceItem
+    let status: PriceCandidateStatus
+    let reason: String
+    let canSelect: Bool
+}
+
+enum PriceComparison {
+    private static let dimensionPattern = #"(?<![\p{L}\p{N}])([+-]?\d+(?:[.,]\d+)?)\s*(mm|cm|m)\b"#
+
+    private static func normalized(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func tokens(_ text: String) -> Set<String> {
+        let words = normalized(text).map { $0.isLetter || $0.isNumber ? $0 : " " }
+        return Set(String(words).split(whereSeparator: \.isWhitespace).compactMap { word in
+            guard word.count >= 3, word.contains(where: \.isLetter) else { return nil }
+            let ending = ["ais", "oms", "ius", "iai", "os", "as", "is", "us", "ai", "es", "a", "e", "o"]
+                .first { word.hasSuffix($0) && word.count - $0.count >= 3 }
+            return String((ending.map { word.dropLast($0.count) } ?? word[...]).prefix(5))
+        })
+    }
+
+    private static func dimensions(_ text: String) throws -> Set<Decimal> {
+        let regex = try NSRegularExpression(pattern: dimensionPattern, options: [.caseInsensitive])
+        return Set(regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let numberRange = Range(match.range(at: 1), in: text),
+                  let unitRange = Range(match.range(at: 2), in: text),
+                  let value = CostCalculator.parseDecimal(String(text[numberRange])) else { return nil }
+            let unit = text[unitRange].lowercased()
+            return value * (unit == "m" ? 1000 : unit == "cm" ? 10 : 1)
+        })
+    }
+
+    private static func otherNumbers(_ text: String) throws -> Set<Decimal> {
+        let dimensions = try NSRegularExpression(pattern: dimensionPattern, options: [.caseInsensitive])
+        let withoutDimensions = dimensions.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " "
+        )
+        let numbers = try NSRegularExpression(pattern: #"(?<![\p{L}\p{N}])[+-]?\d+(?:[.,]\d+)?"#)
+        return Set(numbers.matches(in: withoutDimensions, range: NSRange(withoutDimensions.startIndex..., in: withoutDimensions))
+            .compactMap { match in
+                guard let range = Range(match.range, in: withoutDimensions) else { return nil }
+                return CostCalculator.parseDecimal(String(withoutDimensions[range]))
+            })
+    }
+
+    private static func unit(_ text: String) -> String {
+        let value = normalized(text).replacingOccurrences(of: ".", with: "")
+        switch value {
+        case "vnt", "vienetas", "vienetai": return "vnt"
+        case "m2", "m²", "kv m": return "m2"
+        case "m3", "m³", "kub m": return "m3"
+        default: return value
+        }
+    }
+
+    static func candidate(for item: PriceItem, name: String, specification: String, unit wantedUnit: String) throws -> PriceCandidate? {
+        let requestedName = normalized(name)
+        guard !requestedName.isEmpty, !normalized(item.name).isEmpty else { return nil }
+        let common = tokens(name).intersection(tokens(item.name))
+        let sameName = requestedName == normalized(item.name)
+        let code = normalized(item.code)
+        let nameParts = normalized(name).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let sameCode = code.count >= 4 && nameParts.contains(code)
+        guard sameName || sameCode || common.count >= 2 else { return nil }
+
+        guard !unit(wantedUnit).isEmpty, unit(wantedUnit) == unit(item.unit) else {
+            return PriceCandidate(item: item, status: .mismatch,
+                                  reason: "Skiriasi arba nenurodytas kainos matavimo vienetas; kaina neperskaičiuojama.",
+                                  canSelect: false)
+        }
+        let requestedDimensions = try dimensions(name + " " + specification)
+        let candidateDimensions = try dimensions(item.name + " " + item.specification)
+        if !requestedDimensions.isEmpty, !candidateDimensions.isEmpty,
+           requestedDimensions != candidateDimensions {
+            return PriceCandidate(item: item, status: .mismatch,
+                                  reason: "Skiriasi atpažinti matmenys; patikrinkite visus techninius parametrus.",
+                                  canSelect: false)
+        }
+        let requestedNumbers = try otherNumbers(name + " " + specification)
+        let candidateNumbers = try otherNumbers(item.name + " " + item.specification)
+        if !requestedNumbers.isEmpty, !candidateNumbers.isEmpty, requestedNumbers != candidateNumbers {
+            return PriceCandidate(item: item, status: .mismatch,
+                                  reason: "Skiriasi atpažinti skaitiniai techniniai duomenys.",
+                                  canSelect: false)
+        }
+        let requestedSpec = normalized(specification)
+        let itemSpec = normalized(item.specification)
+        if requestedSpec.isEmpty || itemSpec.isEmpty ||
+            (requestedDimensions.isEmpty != candidateDimensions.isEmpty) ||
+            (requestedNumbers.isEmpty != candidateNumbers.isEmpty) {
+            return PriceCandidate(item: item, status: .missing,
+                                  reason: "Nepakanka techninių duomenų automatiniam palyginimui.",
+                                  canSelect: true)
+        }
+        if sameName && requestedSpec == itemSpec {
+            return PriceCandidate(item: item, status: .exact,
+                                  reason: "Sutampa pavadinimas, techninis aprašymas ir matavimo vienetas.",
+                                  canSelect: true)
+        }
+        return PriceCandidate(item: item, status: .possible,
+                              reason: "Panašūs pavadinimai ir palyginti atpažinti skaičiai. Būtina patikrinti visą specifikaciją.",
+                              canSelect: true)
+    }
 }
 
 struct AgentActionEvent: Equatable {
@@ -416,7 +540,8 @@ final class TenderStore: ObservableObject {
         try query(
             """
             SELECT id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json,
-                   unit_selling_price,selling_price_confirmed
+                   unit_selling_price,selling_price_confirmed,labor_cost,transport_cost,additional_cost,
+                   overhead_cost,risk_reserve,markup_percent
             FROM materials WHERE tender_id=\(literal(tenderID)) ORDER BY lot,position,name;
             """
         ).compactMap { row in
@@ -439,7 +564,13 @@ final class TenderStore: ObservableObject {
                 status: ReviewStatus(rawValue: row["status"] ?? "missing") ?? .missing,
                 source: source,
                 unitSellingPrice: row["unit_selling_price"].flatMap(CostCalculator.parseDecimal),
-                sellingPriceConfirmed: row["selling_price_confirmed"] == "1"
+                sellingPriceConfirmed: row["selling_price_confirmed"] == "1",
+                laborCost: row["labor_cost"].flatMap(CostCalculator.parseDecimal),
+                transportCost: row["transport_cost"].flatMap(CostCalculator.parseDecimal),
+                additionalCost: row["additional_cost"].flatMap(CostCalculator.parseDecimal),
+                overheadCost: row["overhead_cost"].flatMap(CostCalculator.parseDecimal),
+                riskReserve: row["risk_reserve"].flatMap(CostCalculator.parseDecimal),
+                markupPercent: row["markup_percent"].flatMap(CostCalculator.parseDecimal)
             )
         }
     }
@@ -463,6 +594,8 @@ final class TenderStore: ObservableObject {
                       quantityIsValid,
                       item.unitCost.map({ $0 >= 0 }) ?? true,
                       item.unitSellingPrice.map({ $0 >= 0 }) ?? true,
+                      [item.laborCost, item.transportCost, item.additionalCost, item.overheadCost,
+                       item.riskReserve, item.markupPercent].allSatisfy({ $0.map { $0 >= 0 } ?? true }),
                       item.vatRate.map({ (0...100).contains($0) }) ?? true,
                       !confirmSellingPrices || (item.unitSellingPrice != nil && item.status == .confirmed) else {
                     throw TenderError.invalidInput("Medžiagos eilutėje yra netinkamas konkursas, pavadinimas, kiekis arba kaina.")
@@ -473,13 +606,16 @@ final class TenderStore: ObservableObject {
                         && $0.specification == item.specification && $0.quantity == item.quantity
                         && $0.unit == item.unit && $0.unitCost == item.unitCost && $0.currency == item.currency
                         && $0.vatRate == item.vatRate && $0.unitSellingPrice == item.unitSellingPrice
+                        && $0.laborCost == item.laborCost && $0.transportCost == item.transportCost
+                        && $0.additionalCost == item.additionalCost && $0.overheadCost == item.overheadCost
+                        && $0.riskReserve == item.riskReserve && $0.markupPercent == item.markupPercent
                 } ?? false
                 let approved = item.unitSellingPrice != nil && item.status == .confirmed
                     && (confirmSellingPrices || (unchanged && previous?.sellingPriceConfirmed == true && item.sellingPriceConfirmed))
                 let source = try item.source.map { try JSONEncoder().encode($0) }
                 try execute(
                     """
-                    INSERT INTO materials(id,tender_id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json,unit_selling_price,selling_price_confirmed)
+                    INSERT INTO materials(id,tender_id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json,unit_selling_price,selling_price_confirmed,labor_cost,transport_cost,additional_cost,overhead_cost,risk_reserve,markup_percent)
                     VALUES(\(literal(item.id)),\(literal(item.tenderID)),\(nullableLiteral(item.lot)),
                     \(nullableLiteral(item.position)),\(literal(item.name)),\(literal(item.specification)),
                     \(nullableLiteral(item.quantity)),\(nullableLiteral(item.unit)),
@@ -487,12 +623,20 @@ final class TenderStore: ObservableObject {
                     \(nullableLiteral(item.currency)),
                     \(item.vatRate.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
                     \(literal(item.status.rawValue)),\(literal(source.map { String(decoding: $0, as: UTF8.self) } ?? "{}")),
-                    \(item.unitSellingPrice.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),\(approved ? 1 : 0))
+                    \(item.unitSellingPrice.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),\(approved ? 1 : 0),
+                    \(item.laborCost.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(item.transportCost.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(item.additionalCost.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(item.overheadCost.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(item.riskReserve.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
+                    \(item.markupPercent.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"))
                     ON CONFLICT(id) DO UPDATE SET lot=excluded.lot,position=excluded.position,
                     name=excluded.name,specification=excluded.specification,quantity=excluded.quantity,
                     unit=excluded.unit,unit_price=excluded.unit_price,currency=excluded.currency,
                     vat_rate=excluded.vat_rate,status=excluded.status,source_json=excluded.source_json,
-                    unit_selling_price=excluded.unit_selling_price,selling_price_confirmed=excluded.selling_price_confirmed;
+                    unit_selling_price=excluded.unit_selling_price,selling_price_confirmed=excluded.selling_price_confirmed,
+                    labor_cost=excluded.labor_cost,transport_cost=excluded.transport_cost,additional_cost=excluded.additional_cost,
+                    overhead_cost=excluded.overhead_cost,risk_reserve=excluded.risk_reserve,markup_percent=excluded.markup_percent;
                     """
                 )
             }
@@ -1371,6 +1515,10 @@ final class TenderStore: ObservableObject {
         if !materialColumns.contains("selling_price_confirmed") {
             try execute("ALTER TABLE materials ADD COLUMN selling_price_confirmed INTEGER NOT NULL DEFAULT 0;")
         }
+        for column in ["labor_cost", "transport_cost", "additional_cost", "overhead_cost", "risk_reserve", "markup_percent"]
+        where !materialColumns.contains(column) {
+            try execute("ALTER TABLE materials ADD COLUMN \(column) TEXT;")
+        }
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,\(literal(now())));"
         )
@@ -1392,6 +1540,9 @@ final class TenderStore: ObservableObject {
         )
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(6,\(literal(now())));"
+        )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,\(literal(now())));"
         )
     }
 
@@ -1447,7 +1598,7 @@ final class TenderStore: ObservableObject {
         }
     }
 
-    private func documents(for tenderID: String) throws -> [DocumentRecord] {
+    func documents(for tenderID: String) throws -> [DocumentRecord] {
         try query(
             """
             SELECT id,tender_id,filename,relative_path,content_hash,version,document_type,status,error

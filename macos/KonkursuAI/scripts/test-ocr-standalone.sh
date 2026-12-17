@@ -20,6 +20,7 @@ swiftc -parse-as-library -I "$PACKAGE/Sources/CSQLite" \
   "$PACKAGE/Sources/KonkursuAI/DocumentProcessor.swift" \
   "$PACKAGE/Sources/KonkursuAI/TesseractOCR.swift" \
   "$PACKAGE/Sources/KonkursuAI/LocalModel.swift" \
+  "$PACKAGE/Sources/KonkursuAI/TenderWorkflow.swift" \
   "$PACKAGE/Sources/KonkursuAI/PriceListImport.swift" \
   "$PACKAGE/Tests/Standalone/OCRCheck.swift" -o "$APP/MacOS/OCRCheck"
 if [[ "${KONKURSUAI_TEST_OFFLINE:-0}" == "1" ]]; then

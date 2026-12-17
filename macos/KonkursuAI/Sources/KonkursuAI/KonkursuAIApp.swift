@@ -495,45 +495,20 @@ private struct TenderDashboard: View {
             defer { isAsking = false }
             do {
                 if let action = LocalTenderAgent.action(for: question) {
-                    let result = try LocalTenderAgent(store: store).run(action, tenderID: tenderID)
-                    chatAnswer = ChatAnswer(answer: result, citations: [])
+                    let result = try await LocalTenderAgent(store: store).runInteractive(action, tenderID: tenderID, workflow: workflow)
+                    if result.openFormPreview { isShowingDocumentFiller = true }
+                    chatAnswer = ChatAnswer(answer: result.message, citations: [])
                     return
                 }
                 let normalized = question.lowercased()
-                let fillRequested = [
-                    "užpildyk excel", "užpildyk word", "užpildyk pdf",
-                    "užpildyk dokument", "užpildyk pasiūlym"
-                ].contains(where: normalized.contains)
-                let prepareRequested = [
-                    "išanalizuok konkurs", "surask visas medžiag", "priskirk kain",
-                    "trūkstamų kain", "trūkstamas kain", "patikrink trūkstamus dokument",
-                    "paruošk pasiūlym"
-                ].contains(where: normalized.contains)
-                var preparation: PreparationSummary?
-                if prepareRequested {
-                    preparation = try await workflow.analyzeAndPrepare(tenderID: tenderID)
+                    .folding(options: .diacriticInsensitive, locale: Locale(identifier: "lt_LT"))
+                if ["atsauk paskutini", "pritaikyk", "priskirk kain", "patikrink trukstam",
+                    "kokiu dokumentu dar truksta", "imone atitinka", "planuojam", "pelna"]
+                    .contains(where: normalized.contains) {
+                    chatAnswer = ChatAnswer(answer: "Ši komanda dar nevykdoma. Jokie duomenys nepakeisti ir dokumentai neeksportuoti.", citations: [])
+                    return
                 }
-                if fillRequested || normalized.contains("paruošk pasiūlym") {
-                    isShowingDocumentFiller = true
-                    if let preparation {
-                        chatAnswer = ChatAnswer(
-                            answer: "Atlikta vietinė analizė: \(preparation.documentCount) dokumentų, \(preparation.materialCount) medžiagų ir \(preparation.requirementCount) reikalavimų. Dabar atverta dokumento kopijos peržiūra; pasirinkite šabloną ir patvirtinkite eksportą.",
-                            citations: []
-                        )
-                    } else {
-                        chatAnswer = ChatAnswer(
-                            answer: "Atverta dokumento kopijos peržiūra. Pasirinkite DOCX, XLSX arba PDF šabloną; prieš eksportą patikrinkite susiejimus. Originalas nebus pakeistas.",
-                            citations: []
-                        )
-                    }
-                } else if let preparation {
-                    chatAnswer = ChatAnswer(
-                        answer: "Analizė baigta: \(preparation.documentCount) dokumentų, \(preparation.materialCount) medžiagų, \(preparation.requirementCount) reikalavimų. Kainyno atitikmenų kandidatų: \(preparation.exactPriceCandidateCount); pozicijų be savikainos: \(preparation.missingPriceCount). Vidinės sąmatos preliminari suma \(preparation.isEstimateComplete ? "apskaičiuota: \(preparation.totalEstimate.map { NSDecimalNumber(decimal: $0).stringValue } ?? "") EUR" : "neapskaičiuota – \(preparation.estimateIssue ?? "trūksta savikainų")"). Tai nėra patvirtinta pasiūlymo kaina.",
-                        citations: []
-                    )
-                } else {
-                    chatAnswer = try await workflow.ask(question, tenderID: tenderID)
-                }
+                chatAnswer = try await workflow.ask(question, tenderID: tenderID)
             } catch {
                 localError = error.localizedDescription
             }
@@ -679,6 +654,15 @@ private struct MaterialsSection: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             DisclosureGroup("Vidinė sąmata (ne užsakovo pasiūlymas)") {
+                if let profit = CostCalculator.confirmedInternalProfit(store.materials) {
+                    Text("Planuojamas pelnas po vieneto rizikos rezervo, be PVM: \(money(profit.amount)) \(profit.currency)")
+                        .font(.caption.weight(.medium))
+                } else {
+                    Text("Planuojamas pelnas pagal pozicijas nežinomas: patikrinkite visas kainas, kiekius, valiutas ir išlaidų dedamąsias.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Text("Ši bendra preliminari sąmata naudoja žemiau įvestas bendras išlaidas; atskirų pozicijų išlaidos į ją neįtraukiamos.")
+                    .font(.caption).foregroundStyle(.orange)
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
                     costRow("Darbo sąnaudos", text: $labor)
                     costRow("Transportas", text: $transport)
@@ -694,7 +678,7 @@ private struct MaterialsSection: View {
                         estimateRow("Medžiagų savikaina", estimate.materialCost)
                         estimateRow("Žinomos tiesioginės išlaidos", estimate.directCost)
                         estimateRow("Rezervas žinomoms išlaidoms", estimate.reserve)
-                        estimateRow("Pelnas", estimate.profit)
+                        estimateRow("Preliminarus pelnas pagal bendrus dydžius", estimate.profit)
                         estimateRow("Preliminari kaina be PVM", estimate.netPrice)
                         estimateRow("PVM", estimate.vat)
                         estimateRow("Preliminari kaina su PVM", estimate.total, emphasized: true)
@@ -756,8 +740,8 @@ private struct MaterialsSection: View {
 
     private func materialRow(_ item: TenderMaterial) -> some View {
         let name = (item.position.map { "\($0). " } ?? "") + item.name
-        let cost = item.unitCost.map { "Savikaina: \(money($0)) \(item.currency ?? "EUR")" } ?? "Trūksta savikainos"
-        let sale = item.unitSellingPrice.map { "Pardavimo kaina: \(money($0)) \(item.currency ?? "EUR")" }
+        let cost = item.unitCost.map { "Savikaina: \(money($0)) \(item.currency ?? "(valiuta nenurodyta)")" } ?? "Trūksta savikainos"
+        let sale = item.unitSellingPrice.map { "Pardavimo kaina: \(money($0)) \(item.currency ?? "(valiuta nenurodyta)")" }
             ?? "Pardavimo kaina nenurodyta"
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -774,6 +758,11 @@ private struct MaterialsSection: View {
             Text(materialDescription(item)).font(.caption).foregroundStyle(.secondary)
             Text("\(sale) · \(item.sellingPriceConfirmed ? "patvirtinta" : "nepatvirtinta")")
                 .font(.caption).foregroundStyle(item.sellingPriceConfirmed ? Color.secondary : Color.orange)
+            if let total = CostCalculator.confirmedCustomerTotal([item]) {
+                Text("Patvirtinta suma be PVM: \(money(total.net)) \(total.currency)"
+                     + (total.total.map { " · su PVM: \(money($0)) \(total.currency)" } ?? " · PVM nežinomas"))
+                    .font(.caption)
+            }
             if let source = item.source {
                 Button("\(source.filename) · \(source.location) · \(item.status.title)") { onSelectEvidence(source) }
                     .buttonStyle(.plain).font(.caption2)
@@ -876,6 +865,13 @@ private struct MaterialsSection: View {
 }
 
 private struct MaterialEditorView: View {
+    private struct PriceLookupQuery: Equatable {
+        let name: String
+        let specification: String
+        let unit: String
+        let currency: String
+    }
+
     @Environment(\.dismiss) private var dismiss
     let tenderID: String
     @ObservedObject var store: TenderStore
@@ -886,15 +882,26 @@ private struct MaterialEditorView: View {
     @State private var quantity = ""
     @State private var unit = ""
     @State private var unitCost = ""
+    @State private var laborCost = ""
+    @State private var transportCost = ""
+    @State private var additionalCost = ""
+    @State private var overheadCost = ""
+    @State private var riskReserve = ""
     @State private var unitSellingPrice = ""
     @State private var confirmSellingPrice = false
     @State private var markupPercent = ""
     @State private var vatRate = ""
     @State private var currency = "EUR"
     @State private var errorMessage: String?
-    @State private var priceMatches: [PriceItem] = []
+    @State private var priceMatches: [PriceCandidate] = []
+    @State private var displayedQuery: PriceLookupQuery?
+
+    private var currentPriceQuery: PriceLookupQuery {
+        PriceLookupQuery(name: name, specification: specification, unit: unit, currency: currency)
+    }
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 12) {
             Text(material == nil ? "Nauja medžiagos pozicija" : "Redaguoti medžiagos poziciją")
                 .font(.title2.bold())
@@ -910,42 +917,48 @@ private struct MaterialEditorView: View {
                 TextField("Valiuta", text: $currency)
                     .frame(width: 75)
             }
+            Text("Kitos išlaidos vienam vienetui (įrašykite 0, jei jų nėra):")
+                .font(.caption)
+            HStack {
+                TextField("Darbas", text: $laborCost)
+                TextField("Transportas", text: $transportCost)
+                TextField("Papildomos", text: $additionalCost)
+            }
+            HStack {
+                TextField("Pridėtinės", text: $overheadCost)
+                TextField("Rizikos rezervas", text: $riskReserve)
+            }
             TextField("Vieneto pardavimo kaina be PVM (tuščia – nežinoma)", text: $unitSellingPrice)
             TextField("Pozicijos PVM % (tuščia – nežinoma)", text: $vatRate)
             HStack {
-                TextField("Medžiagos savikainos antkainis (%)", text: $markupPercent)
-                Button("Apskaičiuoti pasiūlymą") {
-                    guard let cost = CostCalculator.parseDecimal(unitCost),
-                          let markup = CostCalculator.parseDecimal(markupPercent) else {
-                        errorMessage = "Įrašykite savikainą ir antkainį."
-                        return
-                    }
-                    do {
-                        let proposed = try CostCalculator.sellingPrice(unitCost: cost, markupPercent: markup)
-                        unitSellingPrice = NSDecimalNumber(decimal: proposed).stringValue
-                        confirmSellingPrice = false
-                        errorMessage = "Apskaičiuota tik iš medžiagos savikainos; darbai, transportas ir kitos išlaidos neįtraukti."
-                    } catch { errorMessage = error.localizedDescription }
-                }
+                TextField("Visos savikainos antkainis (%)", text: $markupPercent)
+                Button("Apskaičiuoti pasiūlymą") { calculateCompletePrice() }
             }
             Toggle("Patvirtinu šią pardavimo kainą užsakovo dokumentams", isOn: $confirmSellingPrice)
             Text("Pakeitus poziciją ar kainą ankstesnis patvirtinimas nebegalios. Savikaina automatiškai į dokumentus neįrašoma.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Ieškoti tikslių kainyno atitikmenų") { findPrices() }
+            Button("Ieškoti kainyno atitikmenų") { findPrices() }
             if !priceMatches.isEmpty {
                 ScrollView {
-                    VStack(alignment: .leading) {
-                        ForEach(priceMatches) { item in
-                            Button("\(item.supplier) · \(NSDecimalNumber(decimal: item.unitPrice).stringValue) \(item.currency)/\(item.unit)") {
-                                unitCost = NSDecimalNumber(decimal: item.unitPrice).stringValue
-                                currency = item.currency
-                                priceMatches = []
-                                if let material { store.setPriceCandidates([], materialID: material.id) }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(priceMatches) { candidate in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(candidate.status.rawValue): \(candidate.item.supplier) – \(candidate.item.name)")
+                                    .font(.caption.bold())
+                                Text("Kodas: \(candidate.item.code.isEmpty ? "nenurodytas" : candidate.item.code); \(candidate.item.specification)")
+                                    .font(.caption)
+                                Text("Kainyno versija: \(candidate.item.version); galioja iki: \(candidate.item.validUntil ?? "nenurodyta")")
+                                    .font(.caption)
+                                Text(candidate.reason).font(.caption).foregroundStyle(.secondary)
+                                Button("Pasirinkti savikainą: \(NSDecimalNumber(decimal: candidate.item.unitPrice).stringValue) \(candidate.item.currency)/\(candidate.item.unit)") {
+                                    selectPrice(candidate)
+                                }
+                                .buttonStyle(.link)
+                                .disabled(!candidate.canSelect)
                             }
-                            .buttonStyle(.link)
                         }
                     }
-                }.frame(maxHeight: 100)
+                }.frame(maxHeight: 180)
             }
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
@@ -958,7 +971,8 @@ private struct MaterialEditorView: View {
             }
         }
         .padding(22)
-        .frame(width: 500)
+        }
+        .frame(width: 600, height: 720)
         .onAppear {
             guard let material else { return }
             position = material.position ?? ""
@@ -967,30 +981,48 @@ private struct MaterialEditorView: View {
             quantity = material.quantity ?? ""
             unit = material.unit ?? ""
             unitCost = material.unitCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            laborCost = material.laborCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            transportCost = material.transportCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            additionalCost = material.additionalCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            overheadCost = material.overheadCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            riskReserve = material.riskReserve.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            markupPercent = material.markupPercent.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             unitSellingPrice = material.unitSellingPrice.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             vatRate = material.vatRate.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             currency = material.currency ?? "EUR"
-            priceMatches = store.priceCandidates(for: material.id)
+            do {
+                priceMatches = try store.priceCandidates(for: material.id).compactMap {
+                    try PriceComparison.candidate(for: $0, name: material.name,
+                                                  specification: material.specification, unit: material.unit ?? "")
+                }
+                displayedQuery = currentPriceQuery
+            } catch { store.setError(error) }
         }
-        .onChange(of: name) { _, value in
+        .onChange(of: name) { _, _ in
             confirmSellingPrice = false
-            if value != material?.name { clearPriceMatches() }
+            clearPriceMatches()
         }
-        .onChange(of: specification) { _, value in
+        .onChange(of: specification) { _, _ in
             confirmSellingPrice = false
-            if value != material?.specification { clearPriceMatches() }
+            clearPriceMatches()
         }
-        .onChange(of: unit) { _, value in
+        .onChange(of: unit) { _, _ in
             confirmSellingPrice = false
-            if value != material?.unit { clearPriceMatches() }
+            clearPriceMatches()
         }
-        .onChange(of: currency) { _, value in
+        .onChange(of: currency) { _, _ in
             confirmSellingPrice = false
-            if value != (material?.currency ?? "EUR") { clearPriceMatches() }
+            clearPriceMatches()
         }
         .onChange(of: position) { _, _ in confirmSellingPrice = false }
         .onChange(of: quantity) { _, _ in confirmSellingPrice = false }
         .onChange(of: unitCost) { _, _ in confirmSellingPrice = false }
+        .onChange(of: laborCost) { _, _ in confirmSellingPrice = false }
+        .onChange(of: transportCost) { _, _ in confirmSellingPrice = false }
+        .onChange(of: additionalCost) { _, _ in confirmSellingPrice = false }
+        .onChange(of: overheadCost) { _, _ in confirmSellingPrice = false }
+        .onChange(of: riskReserve) { _, _ in confirmSellingPrice = false }
+        .onChange(of: markupPercent) { _, _ in confirmSellingPrice = false }
         .onChange(of: unitSellingPrice) { _, _ in confirmSellingPrice = false }
         .onChange(of: vatRate) { _, _ in confirmSellingPrice = false }
     }
@@ -1003,21 +1035,71 @@ private struct MaterialEditorView: View {
         }
         do {
             let date = ISO8601DateFormatter().string(from: Date()).prefix(10)
-            let match = try store.exactPriceMatch(
-                name: name, specification: specification, unit: unit,
-                currency: currency, date: String(date)
-            )
-            priceMatches = match.candidates
-            if let material { store.setPriceCandidates(match.candidates, materialID: material.id) }
+            let items = try store.priceItems().filter {
+                $0.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    == currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                    && ($0.validUntil.map { $0 >= String(date) } ?? true)
+            }
+            priceMatches = try items.compactMap {
+                try PriceComparison.candidate(for: $0, name: name, specification: specification, unit: unit)
+            }
+            displayedQuery = currentPriceQuery
+            if let material { store.setPriceCandidates(priceMatches.map(\.item), materialID: material.id) }
             errorMessage = priceMatches.isEmpty
-                ? "Tikslaus atitikmens nerasta. Kaina lieka neįvesta."
-                : "Pasirinkite kainą. Patikrinkite technines charakteristikas ir tiekėją."
+                ? "Panašių atitikmenų nerasta. Kaina lieka neįvesta."
+                : "Paieška yra žodžių ir matmenų palyginimas, ne AI patvirtinimas. Prieš pasirinkdami patikrinkite visus parametrus."
         } catch { errorMessage = error.localizedDescription }
     }
 
     private func clearPriceMatches() {
+        guard displayedQuery != currentPriceQuery else { return }
         priceMatches = []
+        displayedQuery = nil
         if let material { store.setPriceCandidates([], materialID: material.id) }
+    }
+
+    private func selectPrice(_ candidate: PriceCandidate) {
+        do {
+            let today = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+            guard candidate.canSelect, displayedQuery == currentPriceQuery,
+                  candidate.item.validUntil.map({ $0 >= today }) ?? true,
+                  try store.priceItems().contains(candidate.item) else {
+                priceMatches = []
+                displayedQuery = nil
+                if let material { store.setPriceCandidates([], materialID: material.id) }
+                errorMessage = "Kainyno įrašas pasikeitė, nebegalioja arba nebeatitinka paieškos. Ieškokite iš naujo."
+                return
+            }
+            unitCost = NSDecimalNumber(decimal: candidate.item.unitPrice).stringValue
+            currency = candidate.item.currency
+            priceMatches = []
+            if let material { store.setPriceCandidates([], materialID: material.id) }
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func nonnegative(_ text: String, label: String) throws -> Decimal? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard let value = CostCalculator.parseDecimal(text), value >= 0 else {
+            throw TenderError.invalidInput("\(label) turi būti neneigiamas skaičius arba tuščia reikšmė.")
+        }
+        return value
+    }
+
+    private func calculateCompletePrice() {
+        do {
+            let proposed = try CostCalculator.completeUnitSellingPrice(
+                unitCost: nonnegative(unitCost, label: "Medžiagos savikaina"),
+                labor: nonnegative(laborCost, label: "Darbo išlaidos"),
+                transport: nonnegative(transportCost, label: "Transporto išlaidos"),
+                additional: nonnegative(additionalCost, label: "Papildomos išlaidos"),
+                overhead: nonnegative(overheadCost, label: "Pridėtinės išlaidos"),
+                risk: nonnegative(riskReserve, label: "Rizikos rezervas"),
+                markup: nonnegative(markupPercent, label: "Antkainis")
+            )
+            unitSellingPrice = NSDecimalNumber(decimal: proposed).stringValue
+            confirmSellingPrice = false
+            errorMessage = "Pardavimo kainos pasiūlymas apskaičiuotas; prieš naudojimą patvirtinkite."
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func save() {
@@ -1060,7 +1142,7 @@ private struct MaterialEditorView: View {
             location: "Rankiniu būdu",
             quote: "Poziciją įvedė naudotojas."
         )
-        let item = TenderMaterial(
+        var item = TenderMaterial(
             id: material?.id ?? UUID().uuidString,
             tenderID: tenderID,
             lot: material?.lot,
@@ -1078,6 +1160,12 @@ private struct MaterialEditorView: View {
             sellingPriceConfirmed: material?.sellingPriceConfirmed ?? false
         )
         do {
+            item.laborCost = try nonnegative(laborCost, label: "Darbo išlaidos")
+            item.transportCost = try nonnegative(transportCost, label: "Transporto išlaidos")
+            item.additionalCost = try nonnegative(additionalCost, label: "Papildomos išlaidos")
+            item.overheadCost = try nonnegative(overheadCost, label: "Pridėtinės išlaidos")
+            item.riskReserve = try nonnegative(riskReserve, label: "Rizikos rezervas")
+            item.markupPercent = try nonnegative(markupPercent, label: "Antkainis")
             try store.saveMaterials([item], confirmSellingPrices: confirmSellingPrice)
             dismiss()
         } catch { errorMessage = error.localizedDescription }

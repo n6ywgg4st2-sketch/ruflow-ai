@@ -35,7 +35,7 @@ analizė gali tęstis, o OCR / modelio būsena rodoma nustatymuose.
 ## Analizė ir dokumentų pildymas
 
 „Analizuoti ir paruošti pasiūlymą“ apdoroja konkurso dokumentus, ištraukia
-laukus, medžiagas ir reikalavimus, ieško tikslių kainyno kandidatų ir
+laukus, medžiagas ir reikalavimus, ieško kainyno kandidatų ir
 perskaičiuoja sąmatą naudodamas `Decimal`. Kainos automatiškai nepatvirtinamos;
 rankiniu būdu patvirtintos reikšmės išsaugomos.
 
@@ -53,14 +53,22 @@ prieštaravimai pažymimi konfliktu.
 „Kainynai“ priima CSV ir XLSX. XLSX importo metu naudotojas susieja pasirinktą
 darbalapį ir stulpelius, įskaitant pasirenkamą ISO arba lietuviško formato
 kainos galiojimo datą. Tiekėjų kontaktai saugomi atskiroje vietinėje SQLite
-lentelėje. Medžiagų kainos paieška lygina tikslų pavadinimą, techninį aprašymą,
-vienetą, valiutą ir galiojimą; pasirinkimą patvirtina naudotojas.
+lentelėje. Medžiagų kainos paieška pateikia ir panašius pavadinimus, palygina
+atpažintus matmenis mm, cm ir m bei kitus skaitinius parametrus. Neatitinkančių
+matmenų, skaičių ar kainos vienetų pasirinkimas blokuojamas, trūkstami duomenys
+pažymimi. Tai ribotas taisyklėmis grįstas, ne semantinis AI palyginimas:
+visą specifikaciją, gamintojo kodą ir galiojimą privalo patikrinti naudotojas;
+skirtingų kainos vienetų kainos automatiškai nekonvertuojamos.
 
 Medžiagos savikaina saugoma atskirai nuo pardavimo kainos. Pozicijos redagavimo
 lange galima įvesti pardavimo kainą arba pasiūlyti ją iš medžiagos savikainos
-ir antkainio; į tokį pasiūlymą darbo, transporto ir kitos išlaidos neįtraukiamos.
+ir kiekvienam vienetui nurodytų darbo, transporto, papildomų, pridėtinių bei
+rizikos išlaidų ir antkainio. Tuščios išlaidos yra nežinomos, todėl pilnos
+vieneto kainos pasiūlymui reikia įrašyti visas, įskaitant nulines.
+Masinis antkainio pasiūlymas vis dar skaičiuojamas tik nuo medžiagos savikainos;
+į jį darbo, transporto ir kitos išlaidos neįtraukiamos.
 Pardavimo kainą dokumentams reikia atskirai patvirtinti. Pakeitus poziciją,
-savikainą, PVM ar pardavimo kainą patvirtinimas panaikinamas. Ankstesnėms
+savikainos dedamąsias, PVM ar pardavimo kainą patvirtinimas panaikinamas. Ankstesnėms
 duomenų bazėms jis nenustatomas automatiškai.
 Antkainį galima pasiūlyti kelioms nepatvirtintoms pozicijoms iš karto, o
 pardavimo kainas patvirtinti masiškai tik peržiūrėjus sąrašą. Jau patvirtintos
@@ -75,12 +83,19 @@ Prieš dalydamasis naudotojas turi patikrinti visą dokumento turinį.
 Automatinis bendrųjų laukų siūlymas papildomai riboja savikainos, tiekėjų,
 pelno, antkainio ir kainų raktažodžius; tai nėra išsami turinio apsauga.
 
-Pokalbio komandos „Surask visas trūkstamas kainas“ ir „Palygink visų tiekėjų
-pasiūlymus“ vykdo tik registruotus vietinius skaitymo veiksmus. Antroji lygina
-tik tikslius kainyno atitikmenis, nepatvirtina kainų ir neatlieka semantinės
-paieškos. Kiekvieno veiksmo būsena ir rezultatas saugomi vietinėje SQLite
+Pokalbio komandos „Surask visas trūkstamas kainas“, „Palygink visų tiekėjų
+pasiūlymus“ ir „Kas pasikeitė naujuose dokumentuose?“ vykdo registruotus
+vietinius skaitymo veiksmus. Kainų palyginimas pateikia
+kainyno kandidatus su techninių skirtumų įspėjimais, bet nepatvirtina kainų ir
+neatlieka semantinės paieškos. Kiekvieno veiksmo būsena ir rezultatas saugomi vietinėje SQLite
 lentelėje `agent_actions`. Komandos atpažįstamos pagal naudotojo įvestį, ne iš
-dokumentų teksto; kitų prašytų agento veiksmų registras dar nebaigtas.
+dokumentų teksto. Registruotos analizės ir medžiagų ištraukimo komandos
+paleidžia esamą analizės eigą, o Excel, Word ir PDF komandos tik atveria
+peržiūrą; eksportą naudotojas patvirtina atskirai. Kitų prašytų agento veiksmų
+registras dar nebaigtas.
+Versijų palyginimas parodo tik paskutinių dviejų to paties pavadinimo apdorotų
+dokumentų skirtingas teksto eilutes ir jų vietas; jis neaptinka vien formatavimo,
+eilučių eiliškumo ar pasikartojimų pasikeitimo.
 Analizės paskutinis etapas ir klaidos išsaugomi SQLite kiekvienam konkursui.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 

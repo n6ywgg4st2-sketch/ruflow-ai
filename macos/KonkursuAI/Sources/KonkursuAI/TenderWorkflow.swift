@@ -115,24 +115,26 @@ final class TenderWorkflow: ObservableObject {
                 try store.saveRequirementSuggestions(requirements, documentID: document.id)
             }
 
-            try update(.prices, "Ieškomi tik tikslūs pavadinimo, specifikacijos ir vieneto atitikmenys; kainos automatiškai nepatvirtinamos.", 0.68, tenderID: tenderID)
+            try update(.prices, "Ieškomi tekstiniai ir galimi kainyno atitikmenys; techniniai skirtumai pažymimi, kainos nepatvirtinamos.", 0.68, tenderID: tenderID)
             let materials = try store.materials(for: tenderID)
             let date = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+            let priceItems = try store.priceItems()
             var exactPriceCandidateCount = 0
-            for material in materials where material.status != .confirmed && material.unitCost == nil {
+            for material in materials where material.unitCost == nil {
                 guard let unit = material.unit else {
                     store.setPriceCandidates([], materialID: material.id)
                     continue
                 }
-                let match = try store.exactPriceMatch(
-                    name: material.name,
-                    specification: material.specification,
-                    unit: unit,
-                    currency: material.currency ?? "EUR",
-                    date: date
-                )
-                store.setPriceCandidates(match.candidates, materialID: material.id)
-                exactPriceCandidateCount += match.candidates.count
+                let currency = (material.currency ?? "EUR").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let matches = try priceItems.filter {
+                    $0.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == currency
+                        && ($0.validUntil.map { $0 >= date } ?? true)
+                }.compactMap {
+                    try PriceComparison.candidate(for: $0, name: material.name,
+                                                  specification: material.specification, unit: unit)
+                }
+                store.setPriceCandidates(matches.map(\.item), materialID: material.id)
+                exactPriceCandidateCount += matches.filter { $0.status == .exact }.count
             }
 
             try update(.estimate, "Sąmata skaičiuojama programos Decimal aritmetika.", 0.82, tenderID: tenderID)
