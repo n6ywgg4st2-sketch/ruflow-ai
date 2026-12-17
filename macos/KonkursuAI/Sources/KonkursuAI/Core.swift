@@ -1765,8 +1765,10 @@ final class TenderStore: ObservableObject {
         }
         func words(_ text: String) -> String {
             let folded = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
-            return folded.map { $0.isLetter || $0.isNumber ? $0 : " " }
-                .split(whereSeparator: { $0 == " " }).map(String.init).joined(separator: " ")
+            let characters: [Character] = folded.map { character in
+                character.isLetter || character.isNumber ? character : " "
+            }
+            return String(characters).split(separator: " ").joined(separator: " ")
         }
         let wanted = words(value)
         return !wanted.isEmpty && (" " + words(quote) + " ").contains(" " + wanted + " ")
