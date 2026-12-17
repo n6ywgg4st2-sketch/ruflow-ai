@@ -11,6 +11,7 @@ enum LocalTenderAction: String, CaseIterable {
     case compareSupplierPrices
     case compareDocumentVersions
     case calculateEstimate
+    case generateProposalPackage
 
     var description: String {
         switch self {
@@ -24,6 +25,7 @@ enum LocalTenderAction: String, CaseIterable {
         case .compareSupplierPrices: "Palyginti vietinių tiekėjų kainyno kandidatus."
         case .compareDocumentVersions: "Palyginti paskutinių dokumentų versijų teksto eilutes."
         case .calculateEstimate: "Apskaičiuoti patvirtintų pozicijų sumą ir planuojamą pelną po rezervo."
+        case .generateProposalPackage: "Atverti vidinio pasiūlymo paketo juodraščio patvirtinimą."
         }
     }
 
@@ -31,7 +33,7 @@ enum LocalTenderAction: String, CaseIterable {
     var resultSchema: String { #"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"],"additionalProperties":false}"# }
     var requiresConfirmation: Bool {
         switch self {
-        case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview: true
+        case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage: true
         default: false
         }
     }
@@ -40,6 +42,7 @@ enum LocalTenderAction: String, CaseIterable {
 struct LocalTenderActionResponse {
     let message: String
     let openFormPreview: Bool
+    var openDraftPackage: Bool = false
 }
 
 @MainActor
@@ -54,7 +57,7 @@ struct LocalTenderAgent {
         }
         if normalized.hasPrefix("isanalizuok") && normalized.contains("konkurs") { return .analyzeTender }
         if normalized.hasPrefix("surask") && normalized.contains("medziag") { return .extractMaterials }
-        if normalized.contains("paruosk pasiulym") { return .prepareFormsPreview }
+        if normalized.contains("paruosk pasiulym") { return .generateProposalPackage }
         if normalized.contains("uzpildyk") {
             if normalized.contains("excel") { return .prepareExcel }
             if normalized.contains("word") { return .prepareWord }
@@ -74,7 +77,7 @@ struct LocalTenderAgent {
         do {
             let result: String
             switch action {
-            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview:
+            case .analyzeTender, .extractMaterials, .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview, .generateProposalPackage:
                 throw TenderError.invalidInput("Šis veiksmas vykdomas per interaktyvią darbo eigą.")
             case .detectMissingInformation:
                 let materials = try store.materials(for: tenderID)
@@ -205,6 +208,11 @@ struct LocalTenderAgent {
                 response = LocalTenderActionResponse(
                     message: "Atverta dokumento kopijos peržiūra. Pasirinkite šabloną ir patikrinkite susiejimus; eksportą patvirtinate atskirai. Galutinio pasiūlymo paketas automatiškai nesukuriamas.",
                     openFormPreview: true
+                )
+            case .generateProposalPackage:
+                response = LocalTenderActionResponse(
+                    message: "Galutinis pasiūlymas dar neeksportuojamas. Atveriamas vidinio juodraščio patvirtinimas; be jūsų pasirinkimo failai nesukuriami.",
+                    openFormPreview: false, openDraftPackage: true
                 )
             case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate:
                 throw TenderError.invalidInput("Šis veiksmas turi būti vykdomas skaitymo režimu.")

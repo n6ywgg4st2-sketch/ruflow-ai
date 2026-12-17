@@ -333,6 +333,7 @@ struct AgentActionEvent: Equatable {
     var action: String
     var status: String
     var result: String?
+    var createdAt: String
 }
 
 private struct AgentActionResult: Codable {
@@ -1126,16 +1127,16 @@ final class TenderStore: ObservableObject {
 
     func agentActionHistory(tenderID: String) throws -> [AgentActionEvent] {
         try query("""
-            SELECT action,status,result_json FROM agent_actions
+            SELECT action,status,result_json,created_at FROM agent_actions
             WHERE tender_id=\(literal(tenderID)) ORDER BY created_at,id;
             """).map { row in
-                guard let action = row["action"], let status = row["status"] else {
+                guard let action = row["action"], let status = row["status"], let createdAt = row["created_at"] else {
                     throw TenderError.database("Agento žurnale trūksta veiksmo arba būsenos.")
                 }
                 let result = try row["result_json"].map {
                     try JSONDecoder().decode(AgentActionResult.self, from: Data($0.utf8)).message
                 }
-                return AgentActionEvent(action: action, status: status, result: result)
+                return AgentActionEvent(action: action, status: status, result: result, createdAt: createdAt)
             }
     }
 

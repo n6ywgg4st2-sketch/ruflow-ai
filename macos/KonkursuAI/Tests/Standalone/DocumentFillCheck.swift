@@ -454,6 +454,75 @@ struct DocumentFillCheck {
               CustomerPriceMappings.suggestions(rows: rows, materials: partialSales).count == 45 else {
             throw TenderError.unreadable("Nepilna suma arba nepatvirtintos kainos pateiktos kaip patvirtintos.")
         }
+        let draftTenderID = try store.createTender(title: "Juodraščio saugos testas")
+        guard let draftTender = store.tenders.first(where: { $0.id == draftTenderID }) else {
+            throw TenderError.database("Nerastas juodraščio konkursas.")
+        }
+        let draftDocument = try store.importDocument(tenderID: draftTenderID, sourceURL: excel, pages: [], status: .ready)
+        let draftMaterials = partialSales.map { item -> TenderMaterial in
+            var copy = item
+            copy.id = UUID().uuidString
+            copy.tenderID = draftTenderID
+            return copy
+        }
+        try store.saveMaterials(draftMaterials, tenderID: draftTenderID)
+        try store.saveMaterials(draftMaterials.filter { $0.unitSellingPrice != nil }, tenderID: draftTenderID, confirmSellingPrices: true)
+        let draftAction = try store.startAgentAction(action: LocalTenderAction.detectMissingInformation.rawValue, tenderID: draftTenderID)
+        try store.finishAgentAction(id: draftAction, status: "completed", result: "Sintetinis žurnalo įrašas")
+        let package = try DraftProposalPackage.createLogged(store: store, tender: draftTender, in: directory)
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: package.path))
+        guard names.contains("01_Originalai"), names.contains("02_Konkurso_analize"),
+              names.contains("03_Vidine_samata"), names.contains("04_Uzpildytos_formos"),
+              names.contains("05_Kvalifikacijos_dokumentai"), names.contains("06_Pasiulymas_uzsakovui"),
+              names.contains("07_Trukstami_duomenys") else {
+            throw TenderError.unreadable("Juodraščio aplankų struktūra nepilna.")
+        }
+        let missingDraft = try String(contentsOf: package.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
+        let clientFolder = package.appendingPathComponent("06_Pasiulymas_uzsakovui", isDirectory: true)
+        let internalDraft = try String(contentsOf: package.appendingPathComponent("03_Vidine_samata/Vidine_samata.txt"), encoding: .utf8)
+        let actionLog = try String(contentsOf: package.appendingPathComponent("02_Konkurso_analize/Agento_veiksmai.txt"), encoding: .utf8)
+        let originalsFolder = package.appendingPathComponent("01_Originalai", isDirectory: true)
+        let originalCopies = try FileManager.default.contentsOfDirectory(at: originalsFolder, includingPropertiesForKeys: nil)
+        let packagePermissions = try FileManager.default.attributesOfItem(atPath: package.path)[.posixPermissions] as? NSNumber
+        guard missingDraft.contains("(5)"), missingDraft.contains("JUODRAŠTIS"),
+              try FileManager.default.contentsOfDirectory(atPath: clientFolder.path) == ["SKAITYKITE.txt"],
+              packagePermissions?.intValue == 0o700,
+              internalDraft.contains("Savikaina:"), actionLog.contains("Sintetinis žurnalo įrašas"),
+              try store.agentActionHistory(tenderID: draftTenderID).contains(where: {
+                  $0.action == LocalTenderAction.generateProposalPackage.rawValue && $0.status == "completed"
+              }),
+              originalCopies.count == 1, try Data(contentsOf: originalCopies[0]) == originalExcel,
+              try Data(contentsOf: excel) == originalExcel else {
+            throw TenderError.unreadable("Juodraštyje neatskirta savikaina, neteisingai nurodyti trūkumai arba pakeistas originalas.")
+        }
+        let storedOriginal = store.documentURL(draftDocument)
+        try Data("pakeistas".utf8).write(to: storedOriginal)
+        var tamperingRejected = false
+        do { _ = try DraftProposalPackage.createLogged(store: store, tender: draftTender, in: directory) }
+        catch TenderError.unreadable { tamperingRejected = true }
+        try originalExcel.write(to: storedOriginal)
+        let temporaryPackages = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.hasPrefix(".KonkursuAI-") }
+        guard tamperingRejected, temporaryPackages.isEmpty,
+              try store.agentActionHistory(tenderID: draftTenderID).contains(where: {
+                  $0.action == LocalTenderAction.generateProposalPackage.rawValue && $0.status == "failed"
+              }) else {
+            throw TenderError.unreadable("Juodraščio eksportas neaptiko pakeisto šaltinio arba paliko dalinį paketą.")
+        }
+        var completedDraftItems = draftMaterials.filter { $0.unitSellingPrice == nil }
+        for index in completedDraftItems.indices {
+            completedDraftItems[index].unitCost = 100
+            completedDraftItems[index].unitSellingPrice = 120
+        }
+        try store.saveMaterials(completedDraftItems, tenderID: draftTenderID, confirmSellingPrices: true)
+        let completeDraft = try DraftProposalPackage.create(store: store, tender: draftTender, in: directory)
+        let completeDraftReport = try String(contentsOf: completeDraft.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
+        let completeClient = completeDraft.appendingPathComponent("06_Pasiulymas_uzsakovui", isDirectory: true)
+        guard completeDraftReport.contains("valiutos (0)"), completeDraftReport.contains("JUODRAŠTIS"),
+              try FileManager.default.contentsOfDirectory(atPath: completeClient.path) == ["SKAITYKITE.txt"] else {
+            throw TenderError.unreadable("Visos kainos palaikytos leidimu eksportuoti galutinį pasiūlymą.")
+        }
+        print("GERAI: 45/50 kainų juodraštyje pažymėti 5 trūkumai, savikaina atskirta, originalo kontrolinė suma patikrinta")
         let agent = LocalTenderAgent(store: store)
         guard let missingAction = LocalTenderAgent.action(for: "Surask visas trūkstamas kainas."),
               let compareAction = LocalTenderAgent.action(for: "Palygink visų tiekėjų pasiūlymus."),
@@ -494,6 +563,17 @@ struct DocumentFillCheck {
                   $0.action == previewAction.rawValue && $0.status == "completed"
               }) else {
             throw TenderError.unreadable("Agento dokumentų peržiūros veiksmas neįrašytas.")
+        }
+        guard let packageAction = LocalTenderAgent.action(for: "Paruošk pasiūlymą užsakovui."),
+              packageAction == .generateProposalPackage, packageAction.requiresConfirmation else {
+            throw TenderError.invalidInput("Agentas neatpažino juodraščio paketo patvirtinimo.")
+        }
+        let packagePreview = try await agent.runInteractive(packageAction, tenderID: tenderID, workflow: workflow)
+        guard packagePreview.openDraftPackage, !packagePreview.openFormPreview,
+              try store.agentActionHistory(tenderID: tenderID).contains(where: {
+                  $0.action == packageAction.rawValue && $0.status == "completed"
+              }) else {
+            throw TenderError.unreadable("Agento juodraščio patvirtinimo užklausa neįrašyta.")
         }
         print("GERAI: agentas pateikė trūkstamas kainas, palygino tiekėjus ir įrašė veiksmų žurnalą nekeisdamas pozicijų")
         var missingSales = partialSales.filter { $0.unitSellingPrice == nil }

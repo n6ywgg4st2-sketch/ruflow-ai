@@ -66,6 +66,7 @@ private struct TenderDashboard: View {
     @State private var chatAnswer: ChatAnswer?
     @State private var isAsking = false
     @State private var localError: String?
+    @State private var draftPackagePath: String?
 
     init(store: TenderStore) {
         self.store = store
@@ -159,6 +160,14 @@ private struct TenderDashboard: View {
             }
         } message: {
             Text(localError ?? store.errorMessage ?? "")
+        }
+        .alert("Juodraštis sukurtas", isPresented: Binding(
+            get: { draftPackagePath != nil },
+            set: { if !$0 { draftPackagePath = nil } }
+        )) {
+            Button("Gerai", role: .cancel) { draftPackagePath = nil }
+        } message: {
+            Text("Tik vidiniam naudojimui, neperduokite užsakovui. \(draftPackagePath ?? "")")
         }
         .task {
             workflow.resumePendingDocuments()
@@ -263,6 +272,8 @@ private struct TenderDashboard: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(workflow.isPreparing || store.documents.filter({ $0.tenderID == tender.id }).isEmpty)
+            Button("Paruošti pasiūlymo paketo juodraštį…") { createDraftPackage(tender: tender) }
+                .disabled(workflow.isPreparing)
             if let progress = workflow.preparationProgress, progress.tenderID == tender.id {
                 ProgressView(value: progress.fraction)
                 HStack {
@@ -497,6 +508,9 @@ private struct TenderDashboard: View {
                 if let action = LocalTenderAgent.action(for: question) {
                     let result = try await LocalTenderAgent(store: store).runInteractive(action, tenderID: tenderID, workflow: workflow)
                     if result.openFormPreview { isShowingDocumentFiller = true }
+                    if result.openDraftPackage, let tender = selectedTender, tender.id == tenderID {
+                        createDraftPackage(tender: tender)
+                    }
                     chatAnswer = ChatAnswer(answer: result.message, citations: [])
                     return
                 }
@@ -529,6 +543,27 @@ private struct TenderDashboard: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try store.backup(to: url) }
         catch { localError = error.localizedDescription }
+    }
+
+    private func createDraftPackage(tender: TenderRecord) {
+        let warning = NSAlert()
+        warning.messageText = "Sukurti tik vidinį juodraštį?"
+        warning.informativeText = "Pakete bus dokumentų kopijos ir konfidenciali savikaina. Jis nėra galutinis pasiūlymas ir netinka pateikti užsakovui. Užpildytos formos automatiškai nepridedamos."
+        warning.alertStyle = .warning
+        warning.addButton(withTitle: "Kurti juodraštį")
+        warning.addButton(withTitle: "Atšaukti")
+        guard warning.runModal() == .alertFirstButtonReturn else { return }
+        let panel = NSOpenPanel()
+        panel.message = "Pasirinkite vietą naujam vidiniam juodraščio aplankui"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        let hasAccess = parent.startAccessingSecurityScopedResource()
+        defer { if hasAccess { parent.stopAccessingSecurityScopedResource() } }
+        do {
+            draftPackagePath = try DraftProposalPackage.createLogged(store: store, tender: tender, in: parent).path
+        } catch { localError = error.localizedDescription }
     }
 
     private func icon(for status: ReviewStatus) -> String {

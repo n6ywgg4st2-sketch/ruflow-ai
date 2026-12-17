@@ -96,6 +96,15 @@ visų PVM tarifų. Tai dar nėra galutinio pasiūlymo patvirtinimas. Dabartinis
 formų pildymas kuria tik naudotojo peržiūrimus juodraščius: automatinės galutinio
 eksporto patikros ir slapto vidinio turinio aptikimo esamuose šablonuose nėra.
 Prieš dalydamasis naudotojas turi patikrinti visą dokumento turinį.
+
+Mygtukas „Paruošti pasiūlymo paketo juodraštį“ sukuria septynis atskirus
+aplankus pasirinktoje vietoje. Į juos nukopijuojami pagal kontrolines sumas
+patikrinti originalai, vidaus analizė, vidinė sąmata ir trūkumų sąrašas.
+Vidinės analizės aplanke taip pat pateikiamas įrašytų agento veiksmų žurnalas.
+Paketas ir jo aplankai pažymėti kaip **nepateiktinas vidinis juodraštis**;
+juose gali būti konfidencialios informacijos. Formos ir kvalifikacijos
+dokumentai automatiškai nepridedami, užsakovo aplanke pateikiamas tik
+įspėjimas. Tai nėra galutinio paketo eksportas net jei visos kainos patvirtintos.
 Automatinis bendrųjų laukų siūlymas papildomai riboja savikainos, tiekėjų,
 pelno, antkainio ir kainų raktažodžius; tai nėra išsami turinio apsauga.
 

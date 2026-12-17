@@ -11,6 +11,7 @@ swiftc "$PACKAGE/Sources/KonkursuAI/DocumentFiller.swift" \
   "$PACKAGE/Sources/KonkursuAI/LocalTenderAgent.swift" \
   "$PACKAGE/Sources/KonkursuAI/Costing.swift" \
   "$PACKAGE/Sources/KonkursuAI/DocumentProcessor.swift" \
+  "$PACKAGE/Sources/KonkursuAI/DraftProposalPackage.swift" \
   "$PACKAGE/Sources/KonkursuAI/TesseractOCR.swift" \
   "$PACKAGE/Sources/KonkursuAI/LocalModel.swift" \
   "$PACKAGE/Sources/KonkursuAI/TenderWorkflow.swift" \
