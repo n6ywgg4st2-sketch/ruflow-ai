@@ -179,6 +179,55 @@ struct DocumentFillCheck {
                 throw TenderError.database("Analizės komandos klaida neišsaugota.")
             }
         }
+        let partialTender = try store.createTender(title: "Dalinės analizės testas")
+        let partialPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas.")
+        let partialDocument = try store.importDocument(tenderID: partialTender, sourceURL: excel,
+                                                         pages: [partialPage], status: .ready)
+        let emptyDocument = try store.importDocument(tenderID: partialTender, sourceURL: customExcel,
+                                                       pages: [], status: .ready)
+        let unreadableSource = file("Neperskaitytas_sintetinis.txt")
+        try "Sintetinis neparuoštas dokumentas".write(to: unreadableSource, atomically: true, encoding: .utf8)
+        _ = try store.importDocument(tenderID: partialTender, sourceURL: unreadableSource,
+                                     status: .unreadable, error: "Sintetinė skaitymo klaida")
+        let fakeModel = file("sintetinis-testinis-modelis.gguf")
+        try Data().write(to: fakeModel)
+        let fakeExecutable = file("sintetinis-testinis-llama.sh")
+        let fakeScript = """
+        #!/bin/bash
+        case "$*" in
+          *'"materials"'*) echo "Sintetinė medžiagų klaida" >&2; exit 1 ;;
+          *'"requirements"'*) echo '{"requirements":[{"lot":null,"title":"Būtinas sertifikatas","location":"Eilutė 1","quote":"Būtinas sertifikatas."}]}' ;;
+          *) echo '{"fields":[]}' ;;
+        esac
+        """
+        try fakeScript.write(to: fakeExecutable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fakeExecutable.path)
+        let previousExecutable = try store.setting(key: "llama_cli_path") ?? ""
+        let previousModel = try store.setting(key: "gguf_model_path") ?? ""
+        try store.saveSetting(key: "llama_cli_path", value: fakeExecutable.path)
+        try store.saveSetting(key: "gguf_model_path", value: fakeModel.path)
+        let partialResponse = try await LocalTenderAgent(store: store).runInteractive(
+            .analyzeTender, tenderID: partialTender, workflow: workflow, command: "Išanalizuok visą konkursą")
+        let partialRequirements = try store.requirements(for: partialTender)
+        guard partialResponse.message.contains("Analizė dalinė"),
+              partialResponse.message.contains("medžiagų analizė nepavyko"),
+              partialResponse.message.contains("Neperskaitytas_sintetinis.txt"),
+              partialResponse.message.contains("\(emptyDocument.filename): nėra išsaugoto analizuojamo teksto"),
+              partialResponse.message.contains("Vidinė sąmata nebaigta"),
+              partialRequirements.contains(where: {
+                  $0.title == "Būtinas sertifikatas" && $0.source.documentID == partialDocument.id
+              }),
+              workflow.preparationProgress?.detail.contains("Analizė dalinė") == true,
+              workflow.preparationProgress?.stage == .partial,
+              try store.agentActionHistory(tenderID: partialTender).contains(where: {
+                  $0.action == LocalTenderAction.analyzeTender.rawValue && $0.status == "partial"
+                      && $0.result?.contains("Analizė dalinė") == true
+              }) else {
+            throw TenderError.unreadable("Dalinė analizė neparodė klaidų arba nesurinko nepriklausomo reikalavimo.")
+        }
+        try store.saveSetting(key: "llama_cli_path", value: previousExecutable)
+        try store.saveSetting(key: "gguf_model_path", value: previousModel)
+        print("GERAI: dalinė analizė tęsia nepriklausomus etapus ir nerodo nepilnos sąmatos kaip pilnos")
         print("GERAI: laukęs dokumentas nuskaitytas, trūkstamo modelio klaida ir analizės eiga išsaugotos")
         let complianceTender = try store.createTender(title: "Įmonės duomenų patikros testas")
         let compliancePage = SourcePage(locationType: "row", location: "Eilutė 2",

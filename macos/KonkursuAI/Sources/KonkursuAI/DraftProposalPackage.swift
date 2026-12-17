@@ -95,7 +95,7 @@ enum DraftProposalPackage {
                       "02_Konkurso_analize/Analize.txt")
             let actionLines = actions.map { event in
                 let action = LocalTenderAction(rawValue: event.action)?.description ?? event.action
-                let state = event.status == "completed" ? "baigta" : event.status == "failed" ? "klaida" : "vykdoma"
+                let state = event.status == "completed" ? "baigta" : event.status == "partial" ? "dalinė" : event.status == "failed" ? "klaida" : "vykdoma"
                 let input = event.input.keys.sorted().map { "\($0): \(event.input[$0] ?? "")" }.joined(separator: ", ")
                 return "\(event.createdAt) | \(action) | \(state)\(input.isEmpty ? "" : " | \(input)")\n\(event.result ?? "Rezultato dar nėra.")"
             }

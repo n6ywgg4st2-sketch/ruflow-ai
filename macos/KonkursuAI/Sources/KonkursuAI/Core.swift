@@ -1126,7 +1126,7 @@ final class TenderStore: ObservableObject {
     }
 
     func finishAgentAction(id: String, status: String, result: String) throws {
-        guard ["completed", "failed"].contains(status) else {
+        guard ["completed", "partial", "failed"].contains(status) else {
             throw TenderError.invalidInput("Neleistina veiksmo būsena.")
         }
         let json = try JSONEncoder().encode(AgentActionResult(message: result))

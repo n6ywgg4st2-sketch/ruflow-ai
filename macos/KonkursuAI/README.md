@@ -141,6 +141,10 @@ Versijų palyginimas parodo tik paskutinių dviejų to paties pavadinimo apdorot
 dokumentų skirtingas teksto eilutes ir jų vietas; jis neaptinka vien formatavimo,
 eilučių eiliškumo ar pasikartojimų pasikeitimo.
 Analizės paskutinis etapas ir klaidos išsaugomi SQLite kiekvienam konkursui.
+Jei nepavyksta perskaityti atskiro dokumento ar ištraukti vienos rūšies duomenų,
+kitų paruoštų dokumentų ir nepriklausomų etapų analizė tęsiama. Rezultatas
+aiškiai pažymimas daliniu, klaidos pateikiamos naudotojui, o bendra sąmata
+neskaičiuojama, kol analizė dalinė.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria

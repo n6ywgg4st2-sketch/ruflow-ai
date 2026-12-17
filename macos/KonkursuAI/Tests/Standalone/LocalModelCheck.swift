@@ -100,7 +100,7 @@ struct LocalModelCheck {
                           matches.modelIDs.contains(priceItem.id),
                           preparation.message.contains(incomplete.name),
                           try store.agentActionHistory(tenderID: tenderID).contains(where: {
-                              $0.action == LocalTenderAction.extractQuantities.rawValue && $0.status == "completed"
+                              $0.action == LocalTenderAction.extractQuantities.rawValue && $0.status == "partial"
                           }) else {
                         throw TenderError.invalidModel("Bendra analizė neišsaugojo saugaus AI pasiūlymo arba nutylėjo trūkstamą vienetą.")
                     }
@@ -109,10 +109,10 @@ struct LocalModelCheck {
                     guard store.priceCandidates(for: changed) == nil else {
                         throw TenderError.invalidModel("Pakeitus poziciją pateiktas pasenęs kainyno pasiūlymas.")
                     }
-                    guard preparation.message.contains("Išanalizuota dokumentų: 2"),
+                    guard preparation.message.contains("Paruoštų analizei dokumentų: 2"),
                           preparation.message.contains("Vidinė sąmata nebaigta"),
                           preparation.message.contains("kiekį"),
-                          workflow.preparationProgress?.stage == .complete else {
+                          workflow.preparationProgress?.stage == .partial else {
                         throw TenderError.invalidModel("Nesant kiekio nepratęsta dokumentų peržiūros eiga arba neparodyta sąmatos klaida.")
                     }
                     print("Tikra AI eiga tęsė nepriklausomus etapus, o trūkstamą kiekį aiškiai pažymėjo.")

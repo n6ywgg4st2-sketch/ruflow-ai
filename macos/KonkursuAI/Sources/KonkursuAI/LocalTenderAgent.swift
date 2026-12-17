@@ -61,6 +61,7 @@ struct LocalTenderActionResponse {
     var openDraftPackage: Bool = false
     var markupPercent: Decimal? = nil
     var taskRequirements: [TenderRequirement]? = nil
+    var isPartial: Bool = false
 }
 
 @MainActor
@@ -291,11 +292,13 @@ struct LocalTenderAgent {
                 let summary = try await workflow.analyzeAndPrepare(tenderID: tenderID)
                 let issues = summary.priceSearchIssues.isEmpty ? "" :
                     " Kainų paieškos pastabos: " + summary.priceSearchIssues.joined(separator: " ")
+                let analysisIssues = summary.analysisIssues.isEmpty ? "" :
+                    " Analizė dalinė: " + summary.analysisIssues.joined(separator: " ")
                 let estimate = summary.isEstimateComplete ? "" :
                     " Vidinė sąmata nebaigta: \(summary.estimateIssue ?? "trūksta duomenų")."
                 response = LocalTenderActionResponse(
-                    message: "Išanalizuota dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount). Tikslių kainyno kandidatų: \(summary.exactPriceCandidateCount); be savikainos: \(summary.missingPriceCount). Kainos nepatvirtintos automatiškai.\(estimate)\(issues)",
-                    openFormPreview: false
+                    message: "Paruoštų analizei dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount). Tikslių kainyno kandidatų: \(summary.exactPriceCandidateCount); be savikainos: \(summary.missingPriceCount). Kainos nepatvirtintos automatiškai.\(analysisIssues)\(estimate)\(issues)",
+                    openFormPreview: false, isPartial: !summary.analysisIssues.isEmpty || !summary.priceSearchIssues.isEmpty
                 )
             case .prepareExcel, .prepareWord, .preparePDF, .prepareFormsPreview:
                 response = LocalTenderActionResponse(
@@ -329,7 +332,7 @@ struct LocalTenderAgent {
             case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate, .checkCompanyCompliance:
                 throw TenderError.invalidInput("Šis veiksmas turi būti vykdomas skaitymo režimu.")
             }
-            try store.finishAgentAction(id: eventID, status: "completed", result: response.message)
+            try store.finishAgentAction(id: eventID, status: response.isPartial ? "partial" : "completed", result: response.message)
             return response
         } catch {
             let original = error
