@@ -145,6 +145,11 @@ Jei nepavyksta perskaityti atskiro dokumento ar ištraukti vienos rūšies duome
 kitų paruoštų dokumentų ir nepriklausomų etapų analizė tęsiama. Rezultatas
 aiškiai pažymimas daliniu, klaidos pateikiamos naudotojui, o bendra sąmata
 neskaičiuojama, kol analizė dalinė.
+Analizuojama tik naujausia kiekvieno vienodai pavadinto dokumento versija.
+Jei ji neperskaityta, sena versija automatiškai nepakeičia naujos.
+Senesnės versijos šaltiniais pagrįsti laukai, medžiagos ir reikalavimai
+paliekami nepakeisti ir pažymimi peržiūrai; kol jų yra, analizė laikoma daline.
+Pasikeitus dokumentų rinkiniui analizės metu, ją reikia paleisti iš naujo.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria

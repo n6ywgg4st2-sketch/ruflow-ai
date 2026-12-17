@@ -225,6 +225,55 @@ struct DocumentFillCheck {
               }) else {
             throw TenderError.unreadable("Dalinė analizė neparodė klaidų arba nesurinko nepriklausomo reikalavimo.")
         }
+        let versionTender = try store.createTender(title: "Naujausios versijos analizė")
+        let latestVersionFile = file("Naujausia_versija.csv")
+        try "Senas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let versionPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas.")
+        let oldVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
+                                                   pages: [versionPage], status: .ready)
+        try store.saveRequirementSuggestions([
+            RequirementCandidate(lot: nil, title: "Būtinas sertifikatas",
+                                 location: versionPage.location, quote: versionPage.text)
+        ], documentID: oldVersion.id)
+        guard let oldRequirement = try store.requirements(for: versionTender).first else {
+            throw TenderError.database("Nerastas senos versijos reikalavimas.")
+        }
+        try store.markRequirementReviewed(oldRequirement, reviewed: true)
+        try "Naujas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let newVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
+                                                   pages: [versionPage], status: .ready)
+        store.selectTender(partialTender)
+        let versionResponse = try await LocalTenderAgent(store: store).runInteractive(
+            .analyzeTender, tenderID: versionTender, workflow: workflow)
+        let versionRequirements = try store.requirements(for: versionTender)
+        guard versionResponse.message.contains("Paruoštų analizei dokumentų: 1"),
+              versionResponse.message.contains("senesnėmis dokumentų versijomis"),
+              versionRequirements.contains(where: {
+                  $0.id == oldRequirement.id && $0.status == .confirmed && $0.source.documentID == oldVersion.id
+              }),
+              versionRequirements.contains(where: { $0.source.documentID == newVersion.id }),
+              workflow.preparationProgress?.stage == .partial else {
+            throw TenderError.unreadable("Naujos versijos analizė neapsaugojo senų patvirtintų duomenų arba nepažymėjo jų peržiūrai.")
+        }
+        let failedVersionTender = try store.createTender(title: "Neperskaitytos naujos versijos testas")
+        try "Sena skaitoma versija".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let superseded = try store.importDocument(tenderID: failedVersionTender, sourceURL: latestVersionFile,
+                                                   pages: [versionPage], status: .ready)
+        try "Nauja neperskaityta versija".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        _ = try store.importDocument(tenderID: failedVersionTender, sourceURL: latestVersionFile,
+                                     status: .unreadable, error: "Sintetinė klaida")
+        let independent = try store.importDocument(tenderID: failedVersionTender, sourceURL: customExcel,
+                                                    pages: [versionPage], status: .ready)
+        let failedVersionResponse = try await LocalTenderAgent(store: store).runInteractive(
+            .analyzeTender, tenderID: failedVersionTender, workflow: workflow)
+        let failedVersionRequirements = try store.requirements(for: failedVersionTender)
+        guard failedVersionResponse.message.contains("Naujausia_versija.csv: dokumentas neparuoštas"),
+              failedVersionRequirements.contains(where: { $0.source.documentID == independent.id }),
+              !failedVersionRequirements.contains(where: { $0.source.documentID == superseded.id }),
+              workflow.preparationProgress?.stage == .partial else {
+            throw TenderError.unreadable("Neperskaičius naujos versijos panaudota sena versija arba sustabdyta nepriklausoma analizė.")
+        }
+        print("GERAI: analizuojama tik naujausia dokumento versija, senas patvirtintas reikalavimas išsaugomas ir pažymimas peržiūrai")
         try store.saveSetting(key: "llama_cli_path", value: previousExecutable)
         try store.saveSetting(key: "gguf_model_path", value: previousModel)
         print("GERAI: dalinė analizė tęsia nepriklausomus etapus ir nerodo nepilnos sąmatos kaip pilnos")

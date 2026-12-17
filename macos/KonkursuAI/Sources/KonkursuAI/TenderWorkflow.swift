@@ -71,15 +71,22 @@ final class TenderWorkflow: ObservableObject {
         defer { isPreparing = false }
         do {
             try update(.documents, "Nuskaitomi įkelti dokumentai.", 0.05, tenderID: tenderID)
-            var documents = store.documents.filter { $0.tenderID == tenderID }
+            var documents = try store.documents(for: tenderID)
             guard !documents.isEmpty else {
                 throw TenderError.invalidInput("Pirmiausia įkelkite konkurso dokumentus.")
             }
+            func latestVersions(_ items: [DocumentRecord]) -> [DocumentRecord] {
+                Dictionary(grouping: items, by: \.filename).values.compactMap {
+                    $0.max(by: { $0.version < $1.version })
+                }.sorted { $0.filename < $1.filename }
+            }
+            documents = latestVersions(documents)
             for document in documents where document.status == .processing {
                 if processingTasks[document.id] == nil { startProcessing(document.id) }
                 if let task = processingTasks[document.id] { await task.value }
             }
-            documents = store.documents.filter { $0.tenderID == tenderID }
+            let allDocuments = try store.documents(for: tenderID)
+            documents = latestVersions(allDocuments)
             let readyDocuments = documents.filter { $0.status == .ready }
             guard !readyDocuments.isEmpty else {
                 throw TenderError.unreadable("Nė vienas konkurso dokumentas nėra paruoštas analizei.")
@@ -186,6 +193,25 @@ final class TenderWorkflow: ObservableObject {
 
             try update(.estimate, "Sąmata skaičiuojama programos Decimal aritmetika.", 0.82, tenderID: tenderID)
             let currentMaterials = try store.materials(for: tenderID)
+            let requirements = try store.requirements(for: tenderID)
+            let currentFields = try store.fields(forTenderID: tenderID)
+            let latestIDs = Set(documents.map(\.id))
+            let olderIDs = Set(allDocuments.map(\.id)).subtracting(latestIDs)
+            let staleMaterials = currentMaterials.filter {
+                $0.status != .rejected && $0.source?.documentID.map(olderIDs.contains) == true
+            }
+            let staleRequirements = requirements.filter {
+                $0.status != .rejected && $0.source.documentID.map(olderIDs.contains) == true
+            }
+            let staleFields = currentFields.filter {
+                $0.status != .rejected && $0.source?.documentID.map(olderIDs.contains) == true
+            }
+            if !staleMaterials.isEmpty || !staleRequirements.isEmpty || !staleFields.isEmpty {
+                analysisIssues.append("Yra senesnėmis dokumentų versijomis pagrįstų laukų (\(staleFields.count)), pozicijų (\(staleMaterials.count)) arba reikalavimų (\(staleRequirements.count)); juos būtina peržiūrėti. Patvirtintos reikšmės nepakeistos.")
+            }
+            if latestVersions(try store.documents(for: tenderID)) != documents {
+                analysisIssues.append("Analizės metu dokumentai pasikeitė; pakartokite analizę.")
+            }
             let estimate: CostEstimate?
             let estimateIssue: String?
             if !analysisIssues.isEmpty {
@@ -200,7 +226,6 @@ final class TenderWorkflow: ObservableObject {
                     estimateIssue = error.localizedDescription
                 }
             }
-            let requirements = try store.requirements(for: tenderID)
             try update(.forms, "Dokumentų formos parenkamos ir užpildomos tik atskirame peržiūros lange; originalai neliečiami.", 0.94, tenderID: tenderID)
             let summary = PreparationSummary(
                 documentCount: readyDocuments.count,
