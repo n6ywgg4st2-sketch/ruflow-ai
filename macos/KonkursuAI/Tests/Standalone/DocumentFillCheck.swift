@@ -253,6 +253,18 @@ struct DocumentFillCheck {
         guard emptyEstimateRejected else {
             throw TenderError.unreadable("Tuščio konkurso sąmata buvo palaikyta žinoma nuline suma.")
         }
+        var absentSettingsRejected = false
+        do { _ = try workflow.makeEstimate(materials: [savedSaleItem]) }
+        catch TenderError.invalidInput { absentSettingsRejected = true }
+        guard absentSettingsRejected else {
+            throw TenderError.unreadable("Neįvesti sąmatos parametrai buvo laikomi žinomais.")
+        }
+        for key in ["cost_labor", "cost_transport", "cost_additional", "cost_reserve", "cost_markup", "cost_vat"] {
+            try store.saveSetting(key: key, value: "0")
+        }
+        guard try workflow.makeEstimate(materials: [savedSaleItem]).total != nil else {
+            throw TenderError.unreadable("Aiškiai įvestos nulinės išlaidos nepriimtos.")
+        }
         var completeCosts = invalidated
         completeCosts.unitCost = 10
         completeCosts.laborCost = 2

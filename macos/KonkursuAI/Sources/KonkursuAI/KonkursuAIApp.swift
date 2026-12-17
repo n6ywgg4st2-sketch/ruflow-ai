@@ -576,12 +576,12 @@ private struct MaterialsSection: View {
     let onSelectEvidence: (Evidence) -> Void
     @State private var isEditingMaterial = false
     @State private var editingMaterial: TenderMaterial?
-    @State private var labor = "0"
-    @State private var transport = "0"
-    @State private var additional = "0"
-    @State private var reserve = "0"
-    @State private var markup = "0"
-    @State private var vat = "21"
+    @State private var labor = ""
+    @State private var transport = ""
+    @State private var additional = ""
+    @State private var reserve = ""
+    @State private var markup = ""
+    @State private var vat = ""
     @State private var batchMarkup = "20"
     @State private var batchPreview: PriceBatchPreview?
 
@@ -663,6 +663,8 @@ private struct MaterialsSection: View {
                 }
                 Text("Ši bendra preliminari sąmata naudoja žemiau įvestas bendras išlaidas; atskirų pozicijų išlaidos į ją neįtraukiamos.")
                     .font(.caption).foregroundStyle(.orange)
+                Text("Įveskite visas reikšmes; jei išlaidų nėra, aiškiai įrašykite 0.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
                     costRow("Darbo sąnaudos", text: $labor)
                     costRow("Transportas", text: $transport)
@@ -845,12 +847,12 @@ private struct MaterialsSection: View {
 
     private func loadCostSettings() {
         do {
-            labor = try store.setting(key: "cost_labor") ?? "0"
-            transport = try store.setting(key: "cost_transport") ?? "0"
-            additional = try store.setting(key: "cost_additional") ?? "0"
-            reserve = try store.setting(key: "cost_reserve") ?? "0"
-            markup = try store.setting(key: "cost_markup") ?? "0"
-            vat = try store.setting(key: "cost_vat") ?? "21"
+            labor = try store.setting(key: "cost_labor") ?? ""
+            transport = try store.setting(key: "cost_transport") ?? ""
+            additional = try store.setting(key: "cost_additional") ?? ""
+            reserve = try store.setting(key: "cost_reserve") ?? ""
+            markup = try store.setting(key: "cost_markup") ?? ""
+            vat = try store.setting(key: "cost_vat") ?? ""
         } catch { store.setError(error) }
     }
 

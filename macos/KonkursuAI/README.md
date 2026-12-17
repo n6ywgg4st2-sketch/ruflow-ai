@@ -71,6 +71,10 @@ lange galima įvesti pardavimo kainą arba pasiūlyti ją iš medžiagos savikai
 ir kiekvienam vienetui nurodytų darbo, transporto, papildomų, pridėtinių bei
 rizikos išlaidų ir antkainio. Tuščios išlaidos yra nežinomos, todėl pilnos
 vieneto kainos pasiūlymui reikia įrašyti visas, įskaitant nulines.
+Preliminariai bendrai sąmatai taip pat būtina aiškiai įvesti visas jos
+išlaidas, rezervą, antkainį ir PVM; nežinomi dydžiai nelaikomi nuliu.
+Anksčiau išsaugotus bendros sąmatos parametrus reikia peržiūrėti, nes senesnė
+versija galėjo automatiškai įrašyti numatytąsias reikšmes.
 Masinis antkainio pasiūlymas vis dar skaičiuojamas tik nuo medžiagos savikainos;
 į jį darbo, transporto ir kitos išlaidos neįtraukiamos.
 Pardavimo kainą dokumentams reikia atskirai patvirtinti. Pakeitus poziciją,

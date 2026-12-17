@@ -243,7 +243,7 @@ final class TenderWorkflow: ObservableObject {
         preparationProgress = progress
     }
 
-    private func makeEstimate(materials: [TenderMaterial]) throws -> CostEstimate {
+    func makeEstimate(materials: [TenderMaterial]) throws -> CostEstimate {
         let estimateMaterials = try materials.map { item -> EstimateMaterial in
             guard let quantityText = item.quantity,
                   let quantity = CostCalculator.parseDecimal(quantityText),
@@ -252,21 +252,21 @@ final class TenderWorkflow: ObservableObject {
             }
             return EstimateMaterial(id: item.id, name: item.name, quantity: quantity, unitCost: item.unitCost)
         }
-        func setting(_ key: String, fallback: String) throws -> Decimal {
-            let raw = try store.setting(key: key) ?? fallback
-            guard let value = CostCalculator.parseDecimal(raw), value >= 0 else {
-                throw TenderError.invalidInput("Sąmatos parametras „\(key)“ turi būti neneigiamas skaičius.")
+        func setting(_ key: String, label: String) throws -> Decimal {
+            guard let raw = try store.setting(key: key),
+                  let value = CostCalculator.parseDecimal(raw), value >= 0 else {
+                throw TenderError.invalidInput("Įveskite sąmatos parametrą „\(label)“; nežinoma reikšmė nelaikoma nuliu.")
             }
             return value
         }
         return try CostCalculator.calculate(CostingInput(
             materials: estimateMaterials,
-            labor: try setting("cost_labor", fallback: "0"),
-            transport: try setting("cost_transport", fallback: "0"),
-            additional: try setting("cost_additional", fallback: "0"),
-            reservePercent: try setting("cost_reserve", fallback: "0"),
-            markupPercent: try setting("cost_markup", fallback: "0"),
-            vatPercent: try setting("cost_vat", fallback: "21")
+            labor: try setting("cost_labor", label: "Darbo sąnaudos"),
+            transport: try setting("cost_transport", label: "Transportas"),
+            additional: try setting("cost_additional", label: "Papildomos išlaidos"),
+            reservePercent: try setting("cost_reserve", label: "Rezervas (%)"),
+            markupPercent: try setting("cost_markup", label: "Antkainis (%)"),
+            vatPercent: try setting("cost_vat", label: "PVM (%)")
         ))
     }
 
