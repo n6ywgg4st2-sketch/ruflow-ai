@@ -79,8 +79,10 @@ struct LocalModelClient: Sendable {
                 let prompt = """
                 Tu esi vietinis lietuviškų viešųjų pirkimų dokumentų analizatorius. Naudok tik pateiktą fragmentą.
                 Nekurk reikšmių, kainų, citatų, dokumentų vietų ar faktų. Nepateiktus laukus praleisk.
-                Kiekvienai reikšmei pateik pažodinę trumpą citatą ir tikslų fragmento location.
-                Atsakyk tik JSON be Markdown: {"fields":[{"key":"lauko_raktas","candidates":[{"value":"reikšmė","location":"\(page.location)","quote":"pažodinė citata"}]}]}
+                Kiekvienai reikšmei pateik kuo trumpesnę pažodinę citatą, kurioje yra ištraukta reikšmė, ir tikslų fragmento location.
+                Citatoje nekeisk nė vieno dokumento žodžio ar simbolio.
+                Atsakyk tik JSON be Markdown. Objekte fields pateik tik nurodytus laukų raktus ir jų candidates.
+                Kiekvienas kandidatas turi turėti value, location ir quote. Neradęs reikšmių, pateik tuščią fields masyvą.
                 Laukai: \(json(schema))
                 Fragmentas: \(json(["location": page.location, "text": chunk]))
                 """
@@ -222,7 +224,7 @@ struct LocalModelClient: Sendable {
         let suggestions = try extractFields(document: document, pages: [page], fields: [field])
         guard suggestions.contains(where: { suggestion in
             suggestion.key == field.key && suggestion.candidates.contains(where: {
-                $0.value == marker && $0.location == page.location && page.text.contains($0.quote)
+                $0.value == marker && $0.location == page.location && !$0.quote.isEmpty && page.text.contains($0.quote)
             })
         }) else {
             throw TenderError.invalidModel(
@@ -273,8 +275,10 @@ struct LocalModelClient: Sendable {
         process.arguments = [
             "-m", modelPath,
             "-p", prompt,
-            "-cnv",
+            "--single-turn",
             "--jinja",
+            "--reasoning", "off",
+            "--simple-io",
             "-n", String(outputTokens),
             "-c", String(contextTokens),
             "-ngl", String(gpuLayers),
@@ -304,10 +308,23 @@ struct LocalModelClient: Sendable {
                 )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 throw TenderError.invalidModel("Vietinis modelis baigė darbą su klaida. \(detail)")
             }
-            guard let text = String(data: data, encoding: .utf8),
-                  let start = text.firstIndex(of: "{"),
-                  let end = text.lastIndex(of: "}"),
-                  let jsonData = String(text[start...end]).data(using: .utf8) else {
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw TenderError.invalidModel("Vietinio modelio atsakymas nėra UTF-8 tekstas.")
+            }
+            let response: String
+            if let echoedPrompt = text.range(of: prompt, options: .backwards) {
+                response = String(text[echoedPrompt.upperBound...])
+            } else if let truncatedEcho = text.range(of: " ... (truncated)\n", options: .backwards),
+                      text.contains("\n> ") {
+                response = String(text[truncatedEcho.upperBound...])
+            } else if text.contains("\n> ") {
+                throw TenderError.invalidModel("Nepavyko atskirti modelio atsakymo nuo pakartotos užklausos.")
+            } else {
+                response = text
+            }
+            guard let start = response.firstIndex(of: "{"),
+                  let end = response.lastIndex(of: "}"), start <= end,
+                  let jsonData = String(response[start...end]).data(using: .utf8) else {
                 throw TenderError.invalidModel("Vietinio modelio atsakyme nerastas JSON objektas.")
             }
             do {

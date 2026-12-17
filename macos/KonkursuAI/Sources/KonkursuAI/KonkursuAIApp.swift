@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1121,12 +1122,64 @@ private struct SourcePageView: View {
     }
 }
 
-private struct FillMappingRow: Identifiable {
+private struct FillMappingRow: Identifiable, Equatable {
     let id = UUID()
     var target: String
     var key: String
     var value: String
     var worksheet: String
+    var valueType: ExcelValueType = .text
+}
+
+private struct PDFPositionRow: Identifiable, Equatable {
+    let id = UUID()
+    var suggestionID: String?
+    var label = ""
+    var page = "1"
+    var x = "50"
+    var y = "100"
+    var width = "250"
+    var height = "25"
+    var value = ""
+}
+
+private final class PositionablePDFView: PDFView {
+    var onPosition: ((Int, CGPoint) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        guard let onPosition, let document else {
+            super.mouseDown(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let page = page(for: point, nearest: false) else { return }
+        let index = document.index(for: page)
+        guard index != NSNotFound else { return }
+        onPosition(index + 1, convert(point, to: page))
+    }
+}
+
+private struct PDFDocumentPreview: NSViewRepresentable {
+    var document: PDFDocument
+    var onPosition: ((Int, CGPoint) -> Void)?
+
+    func makeNSView(context: Context) -> PositionablePDFView {
+        let view = PositionablePDFView()
+        view.autoScales = true
+        view.displayMode = .singlePageContinuous
+        return view
+    }
+
+    func updateNSView(_ view: PositionablePDFView, context: Context) {
+        view.onPosition = onPosition
+        if view.document !== document {
+            let currentIndex = view.currentPage.flatMap { view.document?.index(for: $0) }
+            view.document = document
+            if let currentIndex, currentIndex != NSNotFound, let page = document.page(at: currentIndex) {
+                view.go(to: page)
+            }
+        }
+    }
 }
 
 private struct DocumentFillView: View {
@@ -1135,12 +1188,45 @@ private struct DocumentFillView: View {
     @State private var sourceURL: URL?
     @State private var hasSecurityAccess = false
     @State private var mappings: [FillMappingRow] = []
+    @State private var excelRows: [ExcelTableRow] = []
+    @State private var excelWorksheets: [ExcelWorksheet] = []
+    @State private var wordTableFields: [WordTableField] = []
+    @State private var wordContentFields: [WordContentField] = []
+    @State private var wordUnderlineFields: [WordUnderlineField] = []
+    @State private var pdfPositions: [PDFPositionRow] = []
+    @State private var pdfSuggestions: [PDFOCRSuggestion] = []
+    @State private var isScanningPDF = false
+    @State private var selectedPDFPosition: UUID?
+    @State private var refreshPDFAfterMove = false
+    @State private var pdfPreview: PDFDocument?
     @State private var sourceSummary = ""
     @State private var message: String?
     @State private var isExporting = false
 
     private var fileType: String { sourceURL?.pathExtension.lowercased() ?? "" }
     private var availableKeys: [String] { Array(values.keys).sorted() }
+    private var suggestedPrices: [FillMappingRow] {
+        func normalized(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
+        }
+        return excelRows.compactMap { row in
+            guard row.priceCellExists, row.price.isEmpty, !row.priceIsFormula,
+                  !row.specification.isEmpty, !row.unit.isEmpty, !row.quantity.isEmpty,
+                  let quantity = CostCalculator.parseDecimal(row.quantity) else { return nil }
+            let candidates = store.materials.filter { material in
+                material.status == .confirmed && material.unitCost != nil
+                    && normalized(material.position ?? "") == normalized(row.position)
+                    && normalized(material.name) == normalized(row.name)
+                    && normalized(material.specification) == normalized(row.specification)
+                    && normalized(material.unit ?? "") == normalized(row.unit)
+                    && material.quantity.flatMap(CostCalculator.parseDecimal) == quantity
+            }
+            guard candidates.count == 1, let cost = candidates.first?.unitCost else { return nil }
+            return FillMappingRow(target: row.priceCell, key: "", value: NSDecimalNumber(decimal: cost).stringValue,
+                                  worksheet: row.worksheet, valueType: .currency)
+        }
+    }
 
     private var values: [String: String] {
         var result: [String: String] = [:]
@@ -1173,19 +1259,48 @@ private struct DocumentFillView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Dokumento kopijos paruošimas").font(.title2.bold())
-            Text("Originalas nekeičiamas. Word pildomas tik {{žymekliais}}, Excel – tik jūsų nurodytais esamais langeliais, PDF – esamais teksto ir pasirinkimo AcroForm laukais. Formulių langeliai apsaugoti.")
+            Text("Originalas nekeičiamas. Word pildomas žymekliais, atpažintais laukais ar teksto valdikliais, Excel – esamais langeliais, PDF – formos laukais arba ranka nurodytose vietose.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("Pasirinkti DOCX, XLSX arba PDF…") { chooseSource() }
-                    .disabled(isExporting)
+                    .disabled(isExporting || isScanningPDF)
                 if let sourceURL { Text(sourceURL.lastPathComponent).lineLimit(1) }
             }
             if !sourceSummary.isEmpty {
                 Text(sourceSummary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
             if fileType == "xlsx" {
+                if !excelRows.isEmpty {
+                    HStack {
+                        Text("Atpažintos pozicijos: \(excelRows.count). Siūlomos tik patvirtintos savikainos, kurių pozicija, pavadinimas, parametrai, vienetas ir kiekis tiksliai sutampa.")
+                            .font(.caption)
+                        Spacer()
+                        Button("Pridėti visus patikimus susiejimus (\(suggestedPrices.count))") {
+                            let existing = Set(mappings.map { "\($0.worksheet):\($0.target)" })
+                            mappings.append(contentsOf: suggestedPrices.filter { !existing.contains("\($0.worksheet):\($0.target)") })
+                        }
+                        .disabled(suggestedPrices.isEmpty)
+                    }
+                    ScrollView([.vertical, .horizontal]) {
+                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                            GridRow {
+                                ForEach(["Lapas", "Pozicija", "Medžiaga", "Aprašymas", "Vnt.", "Kiekis", "Kaina", "Suma"], id: \.self) {
+                                    Text($0).bold()
+                                }
+                            }
+                            ForEach(excelRows) { row in
+                                GridRow {
+                                    Text(row.sheetName); Text(row.position); Text(row.name)
+                                    Text(row.specification); Text(row.unit); Text(row.quantity)
+                                    Text(row.priceIsFormula ? "Formulė" : row.price.isEmpty ? "Tuščia" : row.price)
+                                    Text(row.total)
+                                }
+                            }
+                        }.font(.caption)
+                    }.frame(maxHeight: 140)
+                }
                 HStack {
-                    Text("Kiekvienam įrašui nurodykite esamą langelį, lapo XML kelią ir duomenų lauką.")
+                    Text("Pasirinkite esamą langelį, darbalapį ir duomenų tipą. Procentus įrašykite dalimi, pvz., 21 % = 0,21.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Pridėti susiejimą") {
@@ -1194,7 +1309,7 @@ private struct DocumentFillView: View {
                             target: "",
                             key: firstKey,
                             value: values[firstKey] ?? "",
-                            worksheet: "xl/worksheets/sheet1.xml"
+                            worksheet: excelWorksheets.first?.path ?? ""
                         ))
                     }
                 }
@@ -1207,16 +1322,32 @@ private struct DocumentFillView: View {
                                 if fileType == "xlsx" {
                                     TextField("Langelis, pvz. B4", text: $mapping.target)
                                         .frame(width: 135)
-                                    TextField("Lapo XML kelias", text: $mapping.worksheet)
-                                        .frame(width: 240)
+                                    Picker("Lapas", selection: $mapping.worksheet) {
+                                        ForEach(excelWorksheets) { sheet in
+                                            Text(sheet.name).tag(sheet.path)
+                                        }
+                                    }
+                                    .frame(width: 145)
+                                    Picker("Tipas", selection: $mapping.valueType) {
+                                        ForEach(ExcelValueType.allCases, id: \.self) { type in
+                                            Text(type.label).tag(type)
+                                        }
+                                    }
+                                    .frame(width: 145)
                                 } else {
-                                    Text(mapping.target)
+                                    Text(wordTableFields.first(where: { $0.id == mapping.target })?.label
+                                         ?? wordContentFields.first(where: { $0.id == mapping.target })?.label
+                                         ?? wordUnderlineFields.first(where: { $0.id == mapping.target })?.label ?? mapping.target)
                                         .font(.system(.body, design: .monospaced))
                                         .frame(width: 180, alignment: .leading)
                                         .lineLimit(1)
                                 }
-                                if fileType != "docx" {
+                                if fileType != "docx" || mapping.target.hasPrefix("table:") || mapping.target.hasPrefix("content:") || mapping.target.hasPrefix("underline:") {
                                     Picker("Laukas", selection: $mapping.key) {
+                                        if mapping.key.isEmpty { Text("Patvirtinta savikaina").tag("") }
+                                        if !mapping.key.isEmpty && !availableKeys.contains(mapping.key) {
+                                            Text(mapping.key).tag(mapping.key)
+                                        }
                                         ForEach(availableKeys, id: \.self) { key in Text(key).tag(key) }
                                     }
                                     .frame(width: 190)
@@ -1226,7 +1357,7 @@ private struct DocumentFillView: View {
                                 }
                                 TextField("Peržiūros reikšmė", text: $mapping.value)
                                     .frame(minWidth: 150)
-                                if fileType == "xlsx" {
+                                if fileType == "xlsx" || (fileType == "docx" && (mapping.target.hasPrefix("table:") || mapping.target.hasPrefix("content:") || mapping.target.hasPrefix("underline:"))) {
                                     Button(role: .destructive) {
                                         mappings.removeAll(where: { $0.id == mapping.id })
                                     } label: { Image(systemName: "minus.circle") }
@@ -1239,11 +1370,93 @@ private struct DocumentFillView: View {
                 .frame(maxHeight: 300)
                 Divider()
                 Text("Peržiūra prieš eksportą").font(.headline)
-                ForEach(mappings) { mapping in
-                    Text("\(mapping.target)  ←  \(mapping.value.isEmpty ? "reikšmė nenurodyta" : mapping.value)")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(mapping.value.isEmpty ? .orange : .primary)
-                        .lineLimit(1)
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(mappings) { mapping in
+                            Text("\(wordTableFields.first(where: { $0.id == mapping.target })?.label ?? wordContentFields.first(where: { $0.id == mapping.target })?.label ?? wordUnderlineFields.first(where: { $0.id == mapping.target })?.label ?? mapping.target)  ←  \(mapping.value.isEmpty ? "reikšmė nenurodyta" : mapping.value)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(mapping.value.isEmpty ? .orange : .primary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 90)
+            }
+            if fileType == "pdf" {
+                HStack {
+                    Button("Ieškoti pildymo vietų (OCR)") { findPDFSuggestions() }
+                        .disabled(isScanningPDF || isExporting || !TesseractOCR.isAvailable)
+                    if isScanningPDF { ProgressView().controlSize(.small) }
+                    Text(TesseractOCR.isAvailable
+                         ? "Pasiūlymai galimi tik prie atpažintų pavadinimų ir tuščių linijų; kiekvieną patikrinkite."
+                         : "OCR komponentas neprieinamas; vietas galite nurodyti ranka.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !pdfSuggestions.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading) {
+                            ForEach(pdfSuggestions) { suggestion in
+                                HStack {
+                                    Text("\(suggestion.page) psl. – \(suggestion.label)")
+                                    Spacer()
+                                    Button("Pridėti") {
+                                        pdfPositions.append(PDFPositionRow(
+                                            suggestionID: suggestion.id, label: suggestion.label,
+                                            page: String(suggestion.page),
+                                            x: String(format: "%.1f", suggestion.bounds.minX),
+                                            y: String(format: "%.1f", suggestion.bounds.minY),
+                                            width: String(format: "%.1f", suggestion.bounds.width),
+                                            height: String(format: "%.1f", suggestion.bounds.height),
+                                            value: values[suggestion.suggestedKey] ?? ""
+                                        ))
+                                    }
+                                    .disabled(pdfPositions.contains(where: { $0.suggestionID == suggestion.id }))
+                                }
+                            }
+                        }
+                    }.frame(maxHeight: 100)
+                }
+                HStack {
+                    Text("PDF teksto koordinatės taškais nuo apatinio kairiojo puslapio kampo.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Pridėti teksto vietą") { pdfPositions.append(PDFPositionRow()) }
+                }
+                ForEach($pdfPositions) { $position in
+                    HStack {
+                        if !position.label.isEmpty { Text(position.label).lineLimit(1).frame(width: 140, alignment: .leading) }
+                        TextField("Pusl.", text: $position.page).frame(width: 50)
+                        TextField("X", text: $position.x).frame(width: 50)
+                        TextField("Y", text: $position.y).frame(width: 50)
+                        TextField("Plotis", text: $position.width).frame(width: 60)
+                        TextField("Aukštis", text: $position.height).frame(width: 60)
+                        TextField("Įrašomas tekstas", text: $position.value)
+                        Button(role: .destructive) {
+                            pdfPositions.removeAll { $0.id == position.id }
+                        } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain)
+                    }
+                }
+                HStack {
+                    Button("Atnaujinti PDF peržiūrą") { updatePDFPreview() }
+                        .disabled(sourceURL == nil || (mappings.isEmpty && pdfPositions.isEmpty))
+                    Text("Prieš eksportą patikrinkite visus puslapius.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let pdfPreview {
+                    Picker("Vietos koregavimas pele", selection: $selectedPDFPosition) {
+                        Text("Išjungta").tag(Optional<UUID>.none)
+                        ForEach(Array(pdfPositions.enumerated()), id: \.element.id) { index, position in
+                            Text(position.label.isEmpty ? "Tekstas \(index + 1)" : position.label)
+                                .tag(Optional(position.id))
+                        }
+                    }
+                    if selectedPDFPosition != nil {
+                        Text("Spustelėkite peržiūroje naują apatinį kairįjį teksto vietos kampą.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    PDFDocumentPreview(document: pdfPreview,
+                                       onPosition: selectedPDFPosition == nil ? nil : movePDFPosition)
+                        .frame(minHeight: 180, maxHeight: 240)
                 }
             }
             if let message {
@@ -1252,22 +1465,36 @@ private struct DocumentFillView: View {
             HStack {
                 Spacer()
                 Button("Uždaryti") { dismiss() }
-                    .disabled(isExporting)
+                    .disabled(isExporting || isScanningPDF)
                 Button {
                     exportCopy()
                 } label: {
                     if isExporting { ProgressView().controlSize(.small) }
                     else { Text("Sukurti kopiją…") }
                 }
-                .disabled(sourceURL == nil || mappings.isEmpty || isExporting
-                          || mappings.contains(where: { $0.target.isEmpty || $0.value.isEmpty }))
+                .disabled(sourceURL == nil || (mappings.isEmpty && pdfPositions.isEmpty) || isExporting || isScanningPDF
+                          || mappings.contains(where: { $0.target.isEmpty || $0.value.isEmpty })
+                          || (fileType == "pdf" && pdfPreview == nil))
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
         .frame(width: 1000, height: 720)
+        .interactiveDismissDisabled(isExporting || isScanningPDF)
         .onDisappear {
             if hasSecurityAccess, let sourceURL { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+        .onChange(of: mappings) { _, _ in pdfPreview = nil }
+        .onChange(of: pdfPositions) { _, positions in
+            if let selectedPDFPosition, !positions.contains(where: { $0.id == selectedPDFPosition }) {
+                self.selectedPDFPosition = nil
+            }
+            if refreshPDFAfterMove {
+                refreshPDFAfterMove = false
+                updatePDFPreview()
+            } else {
+                pdfPreview = nil
+            }
         }
     }
 
@@ -1285,6 +1512,16 @@ private struct DocumentFillView: View {
         hasSecurityAccess = url.startAccessingSecurityScopedResource()
         sourceURL = url
         mappings = []
+        excelRows = []
+        excelWorksheets = []
+        wordTableFields = []
+        wordContentFields = []
+        wordUnderlineFields = []
+        pdfPositions = []
+        pdfSuggestions = []
+        selectedPDFPosition = nil
+        refreshPDFAfterMove = false
+        pdfPreview = nil
         sourceSummary = ""
         message = nil
         do {
@@ -1294,9 +1531,19 @@ private struct DocumentFillView: View {
                 mappings = placeholders.map { key in
                     FillMappingRow(target: "{{\(key)}}", key: key, value: values[key] ?? "", worksheet: "")
                 }
-                sourceSummary = placeholders.isEmpty
-                    ? "DOCX faile nerasta {{žymeklių}}; pridėkite juos dokumento šablone."
-                    : "Rasta Word žymeklių: \(placeholders.count). Užpildomos tik reikšmės, kurių žymekliai yra tame pačiame teksto fragmente."
+                wordTableFields = try DocumentFiller.wordTableFields(at: url)
+                mappings.append(contentsOf: wordTableFields.map { field in
+                    FillMappingRow(target: field.id, key: field.suggestedKey, value: values[field.suggestedKey] ?? "", worksheet: "")
+                })
+                wordContentFields = try DocumentFiller.wordContentFields(at: url)
+                mappings.append(contentsOf: wordContentFields.map { field in
+                    FillMappingRow(target: field.id, key: field.suggestedKey, value: values[field.suggestedKey] ?? "", worksheet: "")
+                })
+                wordUnderlineFields = try DocumentFiller.wordUnderlineFields(at: url)
+                mappings.append(contentsOf: wordUnderlineFields.map { field in
+                    FillMappingRow(target: field.id, key: field.suggestedKey, value: values[field.suggestedKey] ?? "", worksheet: "")
+                })
+                sourceSummary = "Rasta Word žymeklių: \(placeholders.count), lentelės laukų: \(wordTableFields.count), teksto valdiklių: \(wordContentFields.count), pabrauktų vietų: \(wordUnderlineFields.count). Prieš eksportą patikrinkite susiejimus ir reikšmes."
             case "pdf":
                 let fields = try DocumentFiller.pdfFields(at: url)
                 mappings = fields.map { field in
@@ -1304,11 +1551,13 @@ private struct DocumentFillView: View {
                     return FillMappingRow(target: field, key: key, value: values[key] ?? "", worksheet: "")
                 }
                 sourceSummary = fields.isEmpty
-                    ? "PDF neturi pildomų tekstinių formos laukų (AcroForm). Neinteraktyvių PDF laukų pildymas nepalaikomas."
+                    ? "PDF neturi pildomų AcroForm laukų; tekstą galite pridėti ranka nurodytose vietose."
                     : "Rasta PDF teksto laukų: \(fields.count). Patikrinkite ir, jei reikia, pakeiskite kiekvieno lauko susiejimą."
             case "xlsx":
                 let pages = try DocumentProcessor.read(url)
-                sourceSummary = "Rasta darbalapių: \(pages.count). Naudokite tik esamus langelius; lapo kelias nurodomas xl/worksheets/sheetN.xml formatu."
+                excelWorksheets = try DocumentFiller.excelWorksheets(at: url)
+                excelRows = try DocumentFiller.excelTableRows(at: url)
+                sourceSummary = "Rasta darbalapių: \(pages.count), lentelių pozicijų: \(excelRows.count). Atsargiai patikrinkite pasiūlytus susiejimus; užpildyti ir formulių langeliai automatiškai nesiūlomi."
             default:
                 throw TenderError.invalidInput("Palaikomi tik DOCX, XLSX ir PDF šablonai.")
             }
@@ -1334,7 +1583,17 @@ private struct DocumentFillView: View {
         panel.nameFieldStringValue = "\(sourceURL.deletingPathExtension().lastPathComponent)_uzpildytas.\(fileType)"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let currentMappings = mappings
+        let currentWordFields = wordTableFields
+        let currentContentFields = wordContentFields
+        let currentUnderlineFields = wordUnderlineFields
         let currentFileType = fileType
+        let currentPositions: [PDFPositionedText]
+        do {
+            currentPositions = try fileType == "pdf" ? convertedPDFPositions() : []
+        } catch {
+            message = error.localizedDescription
+            return
+        }
         isExporting = true
         message = nil
         Task {
@@ -1342,24 +1601,46 @@ private struct DocumentFillView: View {
                 let filled = try await Task.detached(priority: .userInitiated) {
                     switch currentFileType {
                     case "docx":
+                        let tableMappings = try currentMappings.filter { $0.target.hasPrefix("table:") }.map { mapping in
+                            guard let field = currentWordFields.first(where: { $0.id == mapping.target }) else {
+                                throw TenderError.invalidInput("Word lentelės susiejimas nerastas.")
+                            }
+                            return WordTableMapping(field: field, value: mapping.value)
+                        }
+                        let contentMappings = try currentMappings.filter { $0.target.hasPrefix("content:") }.map { mapping in
+                            guard let field = currentContentFields.first(where: { $0.id == mapping.target }) else {
+                                throw TenderError.invalidInput("Word turinio valdiklio susiejimas nerastas.")
+                            }
+                            return WordContentMapping(field: field, value: mapping.value)
+                        }
+                        let underlineMappings = try currentMappings.filter { $0.target.hasPrefix("underline:") }.map { mapping in
+                            guard let field = currentUnderlineFields.first(where: { $0.id == mapping.target }) else {
+                                throw TenderError.invalidInput("Word pabrauktos vietos susiejimas nerastas.")
+                            }
+                            return WordUnderlineMapping(field: field, value: mapping.value)
+                        }
                         return try DocumentFiller.fillWord(
                             source: sourceURL,
                             destination: destination,
-                            values: Dictionary(uniqueKeysWithValues: currentMappings.map { ($0.target, $0.value) })
+                            values: Dictionary(uniqueKeysWithValues: currentMappings.filter { !$0.target.hasPrefix("table:") && !$0.target.hasPrefix("content:") && !$0.target.hasPrefix("underline:") }.map { ($0.key, $0.value) }),
+                            tableMappings: tableMappings,
+                            contentMappings: contentMappings,
+                            underlineMappings: underlineMappings
                         )
                     case "xlsx":
                         return try DocumentFiller.fillExcel(
                             source: sourceURL,
                             destination: destination,
                             mappings: currentMappings.map {
-                                ExcelCellMapping(worksheet: $0.worksheet, cell: $0.target, value: $0.value)
+                                ExcelCellMapping(worksheet: $0.worksheet, cell: $0.target, value: $0.value, valueType: $0.valueType)
                             }
                         ).map(\.cell)
                     case "pdf":
                         return try DocumentFiller.fillPDF(
                             source: sourceURL,
                             destination: destination,
-                            values: Dictionary(uniqueKeysWithValues: currentMappings.map { ($0.target, $0.value) })
+                            values: Dictionary(uniqueKeysWithValues: currentMappings.map { ($0.target, $0.value) }),
+                            positioned: currentPositions
                         )
                     default:
                         throw TenderError.invalidInput("Nepalaikomas dokumento formatas.")
@@ -1370,6 +1651,79 @@ private struct DocumentFillView: View {
                 message = error.localizedDescription
             }
             isExporting = false
+        }
+    }
+
+    private func convertedPDFPositions() throws -> [PDFPositionedText] {
+        try pdfPositions.map { position in
+            func number(_ text: String) -> Double? {
+                Double(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "."))
+            }
+            guard let page = Int(position.page), let x = number(position.x), let y = number(position.y),
+                  let width = number(position.width), let height = number(position.height) else {
+                throw TenderError.invalidInput("PDF koordinates ir puslapį įrašykite skaičiais.")
+            }
+            return PDFPositionedText(page: page, bounds: CGRect(x: x, y: y, width: width, height: height), value: position.value)
+        }
+    }
+
+    private func findPDFSuggestions() {
+        guard let sourceURL else { return }
+        isScanningPDF = true
+        message = "Vykdoma vietinė PDF pildymo vietų OCR paieška…"
+        Task {
+            do {
+                let scan = try await Task.detached(priority: .userInitiated) {
+                    try DocumentFiller.suggestPDFPositions(at: sourceURL)
+                }.value
+                pdfSuggestions = scan.suggestions
+                let issues = scan.issues.isEmpty ? "" : " \(scan.issues.joined(separator: " "))"
+                message = "Rasta galimų pildymo vietų: \(scan.suggestions.count). Patikrinkite jas peržiūroje.\(issues)"
+            } catch {
+                message = error.localizedDescription
+            }
+            isScanningPDF = false
+        }
+    }
+
+    private func movePDFPosition(page: Int, point: CGPoint) {
+        guard let selectedPDFPosition,
+              let index = pdfPositions.firstIndex(where: { $0.id == selectedPDFPosition }),
+              let pdfPage = pdfPreview?.page(at: page - 1) else { return }
+        do {
+            let current = try convertedPDFPositions()[index]
+            let x = String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), point.x)
+            let y = String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"), point.y)
+            guard let xValue = Double(x), let yValue = Double(y),
+                  pdfPage.bounds(for: .cropBox).contains(CGRect(x: xValue, y: yValue,
+                                                               width: current.bounds.width, height: current.bounds.height)) else {
+                throw TenderError.invalidInput("Pasirinkta teksto vieta netelpa į PDF puslapį.")
+            }
+            var position = pdfPositions[index]
+            position.page = String(page)
+            position.x = x
+            position.y = y
+            guard position != pdfPositions[index] else { return }
+            refreshPDFAfterMove = true
+            pdfPositions[index] = position
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func updatePDFPreview() {
+        guard let sourceURL else { return }
+        do {
+            pdfPreview = try DocumentFiller.previewPDF(
+                source: sourceURL,
+                values: Dictionary(uniqueKeysWithValues: mappings.map { ($0.target, $0.value) }),
+                positioned: convertedPDFPositions()
+            )
+            message = nil
+        } catch {
+            pdfPreview = nil
+            message = error.localizedDescription
         }
     }
 }

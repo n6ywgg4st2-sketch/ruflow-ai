@@ -55,7 +55,15 @@ enum DocumentProcessor {
 
     private static func readImage(_ url: URL) throws -> [SourcePage] {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: max(width, height)
+              ] as CFDictionary) else {
             throw TenderError.unreadable("Nuotraukos nepavyko perskaityti.")
         }
         return try TesseractOCR.recognize(image, location: "Nuotrauka")

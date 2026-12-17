@@ -22,6 +22,12 @@ rekomenduojama atminties riba. 16 GB įrenginyje 4B modelis yra taupesnis;
 lietuvišką ištrauką ir tikslią šaltinio citatą. Metal bandomas pirmiausia,
 CPU paliekamas atsarginiam režimui.
 
+Apple M5 su 16 GB atminties nepriklausomame sintetinio teksto ir vieno PDF
+bandyme Qwen3-4B pateikė tikrinamą citatą; Metal žurnale nurodyti 37 iš 37
+GPU perduotų sluoksnių. Qwen3-8B keliais bandymais pakeitė citatos žodžius
+ar lietuviškus simbolius, todėl patikra atsakymą atmetė. Tai nedidelis
+funkcinis bandymas, o ne išsamus modelių kokybės palyginimas.
+
 Tesseract OCR komponento paruošimo scenarijus įtraukia vietinį vykdomąjį failą
 ir `lit`, `eng`, `osd` duomenis. Kai komponento nėra, tekstinių dokumentų
 analizė gali tęstis, o OCR / modelio būsena rodoma nustatymuose.
@@ -43,13 +49,33 @@ vienetą, valiutą ir galiojimą; pasirinkimą patvirtina naudotojas.
 atskirą dokumento kopiją:
 
 - DOCX: pakeičia `word/document.xml` esančius `{{lauko_raktas}}` žymeklius.
-  Žymeklis turi būti viename Word teksto fragmente.
-- XLSX: naudotojas nurodo jau esamus langelius ir darbalapio XML kelią.
-  Formulių langeliai atmetami; nepaliesti lapai, stiliai ir ZIP įrašai
-  išsaugomi.
-- PDF: pildomi interaktyvūs teksto ir pasirinkimo (AcroForm) laukai.
-  Neinteraktyvių PDF laukų pozicionavimas, piešimas ir vizualus dokumento
-  atvaizdavimas prieš eksportą dar neįgyvendinti.
+  Vienos pastraipos žymeklis gali būti išskaidytas per kelis teksto fragmentus.
+  Be to, siūlo riboto žinomų pavadinimų sąrašo tuščius lentelių laukus, pvz.,
+  įmonės pavadinimą, kodą ar pasiūlymo sumą; susiejimus ir reikšmes reikia
+  patikrinti. Atpažįsta ir tuščius ar Word pažymėtus vietaženkliu paprasto
+  teksto turinio valdiklius su žinomu pavadinimu; užrakinti, susieti su
+  duomenimis, sudėtiniai ir jau užpildyti valdikliai neliečiami. Tai
+  taisyklėmis, o ne AI pagrįstas atpažinimas. Taip pat atpažįsta atskirą
+  pastraipą `žinomas pavadinimas: _____`. Savavališkų laukų, kitų tipų
+  turinio valdiklių ir kitokių pabrauktų vietų atpažinimo dar nėra.
+- XLSX: sąsaja atpažįsta vienoje eilutėje esančias vienareikšmes pozicijos,
+  pavadinimo, aprašymo, vieneto, kiekio ir vieneto kainos antraštes, parodo
+  lentelę ir siūlo patvirtintas savikainas tik tiksliai sutapus visiems šiems
+  duomenims. Susiejimus naudotojas peržiūri ir prideda vienu mygtuku.
+  Neatpažintus langelius galima pasirinkti rankiniu būdu; jie jau turi egzistuoti.
+  Galimi teksto, skaičiaus, sveikojo skaičiaus, valiutos, procento ir datos
+  tipai. Procentas įrašomas dalimi: `0,21` reiškia 21 %, jei langelio formatas
+  procentinis. Datos įvedamos `YYYY-MM-DD` formatu. Esamus skaitinius formatus
+  ir stilius reikia nustatyti šablone. Formulių langeliai atmetami, o atidarant
+  skaičiuoklę prašoma perskaičiuoti formules. Formulių rezultatai iškart po
+  eksporto paties programos neskaičiuojami.
+- PDF: pildomi interaktyvūs teksto ir pasirinkimo (AcroForm) laukai. Vietinis
+  OCR gali pasiūlyti vietas prie kai kurių aiškiai atpažintų žinomų laukų ir
+  tuščių horizontalių linijų. Pasiūlymus reikia patikrinti ir pridėti ranka:
+  jie gali būti netikslūs ar nepilni. Vietą galima koreguoti koordinatėmis arba
+  spustelėjus PDF peržiūroje; pakeitus tekstą ar susiejimus peržiūrą reikia
+  atnaujinti. PDF metaduomenimis pasuktiems puslapiams OCR vietų paieška
+  netaikoma, apie juos pranešama. Pelės tempimo ir dokumento pasirašymo nėra.
 
 Programa niekada nekeičia pasirinkto originalo. Dokumento peržiūra šiame
 leidime rodo laukų reikšmes ir susiejimus prieš išsaugojimą; tai nėra pilnas
@@ -62,11 +88,12 @@ Xcode/Swift, vykdo XCTest ir sukuria `.app`, DMG bei ZIP artefaktus.
 `development` neįtraukia Qwen modelio ir leidžia tęsti, kai pasirenkami OCR
 arba llama.cpp komponentai neprieinami; jų būsena rodoma programoje.
 
-`full` variantas nebesustoja statiniu `exit 1`: jis parsisiunčia Qwen3-4B
-Q4_K_M, patikrina SHA-256, reikalauja Tesseract `lit+eng+osd`, llama.cpp su
-Metal, sintetinio OCR testo ir realaus vietinio modelio ištraukimo testo.
-Modelis įtraukiamas į pilno varianto `.app`; Qwen3-8B galima importuoti
-atskirai. Pilnas variantas generuojamas tik po sėkmingų parengties patikrų.
+`full` variantas šiuo metu blokuojamas, nes dar nėra visos AI valdomos darbo
+eigos ir dokumentų pildymo galutinio testo `scripts/test-full-end-to-end.sh`.
+Kai jis bus įgyvendintas, darbo eiga jį vykdys ir papildomai reikalaus
+Qwen3-4B Q4_K_M modelio SHA-256 patikros, Tesseract `lit+eng+osd`, llama.cpp
+su Metal, sintetinio OCR testo ir realaus vietinio modelio ištraukimo testo.
+Šie komponentai vieni patys neįrodo visų prašytų funkcijų parengties.
 
 Artefaktų pavadinimai: `KonkursuAI-arm64-development.dmg/.zip` arba
 `KonkursuAI-arm64-full.dmg/.zip`, taip pat `TestResults` ir `BuildLogs`.
@@ -90,6 +117,52 @@ SDK, tačiau XCTest bibliotekai reikia pilno Xcode:
 cd macos/KonkursuAI
 SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk swift build -c release
 ```
+
+Nepriklausomas dokumentų pildymo testas naudoja tikrą programos Swift kodą,
+SQLite, `openpyxl` ir `python-docx` (pastarieji reikalingi tik testams, ne
+programos naudotojui):
+
+```bash
+python3 -m venv /tmp/konkursuai-test-venv
+/tmp/konkursuai-test-venv/bin/pip install openpyxl python-docx
+PYTHON=/tmp/konkursuai-test-venv/bin/python \
+  bash macos/KonkursuAI/scripts/test-document-fill-standalone.sh /tmp/konkursuai-test-output
+```
+
+Kiekvienam paleidimui pasirinkite naują tuščią išvesties aplanką. Testas
+atpažįsta 50 sintetinių pozicijų, importuoja 45 kainyno įrašus į SQLite,
+patikrina tikslius atitikmenis ir, imituodamas naudotojo patvirtinimą, įrašo
+45 kainas į XLSX kopiją. Kitos penkios kainos lieka tuščios. Testas taip pat
+atmeta formulių perrašymą, patikrina tipus, Word žymeklius ir saugius teksto
+turinio valdiklius, PDF formą ir
+pakartotinai atidaro išvesties dokumentus. Tai nėra visos AI valdomos
+analizės ar visų galimų dokumentų formų atpažinimo testas.
+
+Tikram vietinio modelio testui be XCTest galima nurodyti `llama-cli`,
+GGUF ir pasirinktinai šio testo sugeneruotą PDF:
+
+```bash
+bash macos/KonkursuAI/scripts/test-local-model-standalone.sh \
+  /kelias/iki/llama-cli /kelias/iki/modelio.gguf /tmp/konkursuai-test-output/Konkursas.pdf
+```
+
+Pasirinktiniame PDF teste ieškoma konkretaus sintetinio numerio `KAI-2026`;
+kitiems dokumentams šis testas neskirtas. Tikrinama ne tik JSON struktūra,
+bet ir netuščia pažodinė citata iš nurodyto puslapio.
+
+Nepriklausomai patikrinti jau parengtą OCR komponentą galima taip:
+
+```bash
+bash macos/KonkursuAI/scripts/test-ocr-standalone.sh \
+  /kelias/iki/OCR /tmp/konkursuai-ocr-testas
+```
+
+Komponente turi būti `bin/tesseract` ir `tessdata` su `lit`, `eng` ir `osd`
+duomenimis. Testas naudoja lietuvišką tekstą, sintetines nuotraukas, pasuktus
+vaizdus, skenuotą PDF, užimtos vietos atmetimą, apkirptą ir metaduomenimis
+pasuktą PDF formą. Nustačius `KONKURSUAI_TEST_OFFLINE=1`, testas
+vykdomas apribojus jo ir OCR proceso prieigą prie tinklo. EXIF orientacija
+pritaikoma prieš siunčiant nuotrauką OCR varikliui.
 
 Vietinis `.app` pasirašomas laikinu `ad hoc` parašu. Gamybiniam platinimui
 reikia Developer ID pasirašymo, notarizavimo ir jų patikros.

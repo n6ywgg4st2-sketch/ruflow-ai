@@ -56,6 +56,18 @@ jobs:
           set -o pipefail
           swift package --package-path "$PACKAGE" resolve 2>&1 | tee BuildLogs/resolve.log
 
+      - name: Patikrinti pilnos darbo eigos testo prieinamumą
+        if: ${{ inputs.variant == 'full' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          {
+            if [[ ! -x "$PACKAGE/scripts/test-full-end-to-end.sh" ]]; then
+              echo "Pilna versija neparengta: trūksta vykdomo visos AI valdomos darbo eigos ir dokumentų pildymo testo."
+              exit 1
+            fi
+          } 2>&1 | tee BuildLogs/full-readiness.log
+
       - name: Paruošti vietinį Tesseract OCR
         id: ocr
         continue-on-error: true
@@ -99,6 +111,16 @@ jobs:
             swift test --package-path "$PACKAGE" --xunit-output "$GITHUB_WORKSPACE/TestResults/XCTest.xml" \
             2>&1 | tee BuildLogs/tests.log
 
+      - name: Patikrinti OCR be tinklo
+        if: ${{ steps.ocr.outcome == 'success' }}
+        continue-on-error: ${{ inputs.variant != 'full' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          KONKURSUAI_TEST_OFFLINE=1 bash "$PACKAGE/scripts/test-ocr-standalone.sh" \
+            "$PACKAGE/Sources/KonkursuAI/Resources/OCR" "$RUNNER_TEMP/konkursuai-ocr-check" \
+            2>&1 | tee BuildLogs/ocr-test.log
+
       - name: Patikrinti pilnos versijos parengtį
         if: ${{ inputs.variant == 'full' }}
         shell: bash
@@ -114,13 +136,20 @@ jobs:
             test -x "$AI/bin/llama-cli"
             "$AI/bin/llama-cli" --version
             "$AI/bin/llama-cli" --list-devices | tee BuildLogs/llama-devices.log
-            grep -Eiq 'metal' BuildLogs/llama-devices.log
+            grep -Eiq '(^|[[:space:]])(MTL[[:digit:]]+|Metal)(:|[[:space:]])' BuildLogs/llama-devices.log
             test -s "$AI/models/Qwen3-4B-Q4_K_M.gguf"
             test -s "$AI/models/LICENSE-Apache-2.0.txt"
             echo "Visi privalomi komponentai, Metal įrenginys, modelio kontrolinė suma ir pilno režimo OCR/AI integraciniai testai patikrinti."
             echo "Pilnas build naudoja Qwen3-4B; Qwen3-8B galima importuoti iš programos modelio vedlio."
             echo "Modelis įtraukiamas į pilnos versijos programos išteklius."
           } 2>&1 | tee BuildLogs/full-build.log
+
+      - name: Patikrinti visą pilnos versijos darbo eigą
+        if: ${{ inputs.variant == 'full' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          "$PACKAGE/scripts/test-full-end-to-end.sh" 2>&1 | tee BuildLogs/full-end-to-end.log
 
       - name: Sukurti bandomąją ARM64 programą
         shell: bash

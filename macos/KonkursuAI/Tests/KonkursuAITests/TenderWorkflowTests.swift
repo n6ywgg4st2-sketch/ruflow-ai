@@ -130,6 +130,41 @@ final class TenderWorkflowTests: XCTestCase {
         try preserveDemoFile(output, as: "Word-proposal-filled.docx")
     }
 
+    func testWordContentControlsProtectLockedAndExistingValues() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("valdikliai.docx")
+        let output = root.appendingPathComponent("uzpildyta.docx")
+        let xml = """
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:sdt><w:sdtPr><w:alias w:val="Įmonės pavadinimas"/><w:text/><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Įrašykite</w:t></w:r></w:p></w:sdtContent></w:sdt>
+        <w:sdt><w:sdtPr><w:alias w:val="Įmonės kodas"/><w:text/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Esamas</w:t></w:r></w:p></w:sdtContent></w:sdt>
+        <w:sdt><w:sdtPr><w:alias w:val="Įmonės kodas"/><w:text/><w:lock w:val="sdtContentLocked"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>{{company_name}}</w:t></w:r></w:p></w:sdtContent></w:sdt>
+        <w:p><w:r><w:t>Įmonės kodas: </w:t></w:r><w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>__</w:t></w:r><w:r><w:t>___</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Deklaracija: ______</w:t></w:r></w:p>
+        </w:body></w:document>
+        """
+        try makeArchive(root: root.appendingPathComponent("valdikliu-sablonas", isDirectory: true),
+                        destination: source, files: ["word/document.xml": xml])
+        let fields = try DocumentFiller.wordContentFields(at: source)
+        let underlineFields = try DocumentFiller.wordUnderlineFields(at: source)
+        XCTAssertEqual(fields.count, 1)
+        XCTAssertEqual(underlineFields.count, 1)
+        XCTAssertTrue(try DocumentFiller.wordPlaceholders(at: source).isEmpty)
+        _ = try DocumentFiller.fillWord(source: source, destination: output, values: ["company_name": "Kita"],
+                                       contentMappings: [WordContentMapping(field: try XCTUnwrap(fields.first), value: "Įmonė & Co")],
+                                       underlineMappings: [WordUnderlineMapping(field: try XCTUnwrap(underlineFields.first), value: "123")])
+        let result = try archiveEntry(output, "word/document.xml")
+        XCTAssertTrue(result.contains("Įmonė &amp; Co"))
+        XCTAssertTrue(result.contains("<w:b"))
+        XCTAssertTrue(result.contains("Esamas"))
+        XCTAssertTrue(result.contains("{{company_name}}"))
+        XCTAssertTrue(result.contains("Deklaracija: ______"))
+        XCTAssertTrue(result.contains(">123</w:t>"))
+        XCTAssertTrue(try archiveEntry(source, "word/document.xml").contains("Įrašykite"))
+        XCTAssertTrue(try DocumentFiller.wordContentFields(at: output).isEmpty)
+    }
+
     func testExcelAutofillPreservesFormulaOtherSheetsAndOriginal() throws {
         let root = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -195,6 +230,49 @@ final class TenderWorkflowTests: XCTestCase {
                 ExcelCellMapping(worksheet: "xl/worksheets/sheet1.xml", cell: "B1", value: "1"),
                 ExcelCellMapping(worksheet: "xl/worksheets/sheet1.xml", cell: "B1", value: "2")
             ]
+        ))
+    }
+
+    func testExcelAutofillWritesNumbersPreservesFormatsAndSetsRecalculation() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("forma.xlsx")
+        let output = root.appendingPathComponent("kopija.xlsx")
+        let sheet = """
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="12"><c r="D12"/></row><row r="13"><c r="D13" s="1"><v>5</v></c></row>
+        <row r="14"><c r="D14" s="2"/></row><row r="15"><c r="D15" s="3"/></row>
+        <row r="16"><c r="D16"><f>B12*C12</f></c></row></sheetData></worksheet>
+        """
+        let workbook = #"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><calcPr calcMode="manual"/></workbook>"#
+        try makeArchive(root: root.appendingPathComponent("template"), destination: source, files: [
+            "xl/worksheets/sheet1.xml": sheet, "xl/workbook.xml": workbook
+        ])
+        let sheetPath = "xl/worksheets/sheet1.xml"
+        _ = try DocumentFiller.fillExcel(source: source, destination: output, mappings: [
+            .init(worksheet: sheetPath, cell: "D12", value: "12,5", valueType: .decimal),
+            .init(worksheet: sheetPath, cell: "D13", value: "7", valueType: .integer),
+            .init(worksheet: sheetPath, cell: "D14", value: "0.21", valueType: .percentage),
+            .init(worksheet: sheetPath, cell: "D15", value: "2026-12-17", valueType: .date)
+        ])
+        let outputXML = try XMLDocument(xmlString: archiveEntry(output, sheetPath))
+        func cell(_ address: String) throws -> XMLElement {
+            let nodes = try outputXML.nodes(forXPath: "//*[local-name()='c' and @r='\(address)']")
+            return try XCTUnwrap(nodes.first as? XMLElement)
+        }
+        XCTAssertEqual(try cell("D12").stringValue, "12.5")
+        XCTAssertEqual(try cell("D13").attribute(forName: "s")?.stringValue, "1")
+        XCTAssertEqual(try cell("D14").stringValue, "0.21")
+        XCTAssertEqual(try cell("D15").stringValue, "46373")
+        XCTAssertEqual(try cell("D16").stringValue, "B12*C12")
+        let calculation = try XMLDocument(xmlString: archiveEntry(output, "xl/workbook.xml"))
+        let calc = try XCTUnwrap(try calculation.nodes(forXPath: "//*[local-name()='calcPr']").first as? XMLElement)
+        XCTAssertEqual(calc.attribute(forName: "calcMode")?.stringValue, "auto")
+        XCTAssertEqual(calc.attribute(forName: "fullCalcOnLoad")?.stringValue, "1")
+        XCTAssertEqual(try archiveEntry(source, sheetPath), sheet)
+        XCTAssertThrowsError(try DocumentFiller.fillExcel(
+            source: source, destination: root.appendingPathComponent("netinkama.xlsx"),
+            mappings: [.init(worksheet: sheetPath, cell: "D16", value: "1", valueType: .integer)]
         ))
     }
 
@@ -273,7 +351,7 @@ final class TenderWorkflowTests: XCTestCase {
         }
         let context = try XCTUnwrap(CGContext(
             data: nil,
-            width: 1400,
+            width: 2000,
             height: 220,
             bitsPerComponent: 8,
             bytesPerRow: 0,
@@ -281,10 +359,10 @@ final class TenderWorkflowTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
         context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 1400, height: 220))
+        context.fill(CGRect(x: 0, y: 0, width: 2000, height: 220))
         let font = CTFontCreateWithName("Helvetica" as CFString, 76, nil)
         let text = NSAttributedString(
-            string: "KONKURSAS ABC42",
+            string: "KONKURSAS ABC42 ĄŽUOLAS",
             attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
@@ -295,7 +373,9 @@ final class TenderWorkflowTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
 
         let pages = try TesseractOCR.recognize(image, location: "Sintetinis OCR puslapis")
-        XCTAssertTrue(pages.map(\.text).joined(separator: " ").uppercased().contains("KONKURSAS"))
+        let recognized = pages.map(\.text).joined(separator: " ").uppercased()
+        XCTAssertTrue(recognized.contains("KONKURSAS"))
+        XCTAssertTrue(recognized.contains("ĄŽUOLAS"))
     }
 
     func testConfiguredLocalQwenExtractsCitedSyntheticValue() throws {
@@ -645,6 +725,8 @@ final class TenderWorkflowTests: XCTestCase {
         5\t1\t1\t1\t1\t1\t10\t10\t20\t10\t80\tVarinis
         5\t1\t1\t1\t1\t2\t80\t10\t30\t10\t80\tkabelis
         5\t1\t1\t1\t2\t1\t10\t30\t20\t10\t30\tmetras
+        5\t1\t1\t1\t2\t2\t35\t30\t20\t10\t99\tpatikimai
+        5\t1\t1\t1\t2\t3\t60\t30\t20\t10\t99\ttekstas
         """
 
         let pages = try TesseractOCR.pages(from: Data(tsv.utf8), location: "Puslapis 3")
@@ -653,6 +735,7 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertEqual(pages[0].location, "Puslapis 3, OCR eilutė 1")
         XCTAssertTrue(pages[0].text.contains("\t"))
         XCTAssertTrue(pages[1].warnings.first?.contains("patikimumas žemas") == true)
+        XCTAssertTrue(pages[1].warnings.first?.contains("30 %") == true)
     }
 
     func testRequirementSuggestionsNeedExactQuotesAndCanBeReviewed() throws {
