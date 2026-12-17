@@ -128,6 +128,11 @@ dokumentų teksto. Registruotos analizės ir medžiagų ištraukimo komandos
 paleidžia esamą analizės eigą, o Excel, Word ir PDF komandos tik atveria
 peržiūrą; eksportą naudotojas patvirtina atskirai. Kitų prašytų agento veiksmų
 registras dar nebaigtas.
+Komandos „Patikrink, ar įmonė atitinka reikalavimus“ ir „Kokių dokumentų dar
+trūksta?“ pateikia išsaugotus reikalavimus su jų šaltiniais ir pagal raktažodžius
+parinktus įmonės profilio įrašus. Tai tik peržiūros pagalba: profilio tekstas
+nėra dokumento įrodymas, o tikroji atitiktis, dokumentų buvimas ir galiojimas
+nenustatomi.
 Versijų palyginimas parodo tik paskutinių dviejų to paties pavadinimo apdorotų
 dokumentų skirtingas teksto eilutes ir jų vietas; jis neaptinka vien formatavimo,
 eilučių eiliškumo ar pasikartojimų pasikeitimo.

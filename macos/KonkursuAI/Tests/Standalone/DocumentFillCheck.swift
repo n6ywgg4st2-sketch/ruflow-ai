@@ -161,6 +161,43 @@ struct DocumentFillCheck {
             throw TenderError.database("Agento analizės klaida neišsaugota žurnale.")
         }
         print("GERAI: laukęs dokumentas nuskaitytas, trūkstamo modelio klaida ir analizės eiga išsaugotos")
+        let complianceTender = try store.createTender(title: "Įmonės duomenų patikros testas")
+        let compliancePage = SourcePage(locationType: "row", location: "Eilutė 2",
+            text: "Reikalaujamas ISO 9001 sertifikatas ir civilinės atsakomybės draudimas.")
+        let complianceDocument = try store.importDocument(tenderID: complianceTender, sourceURL: excel,
+                                                            pages: [compliancePage], status: .ready)
+        try store.saveRequirementSuggestions([
+            RequirementCandidate(lot: nil, title: "ISO 9001 sertifikatas",
+                                 location: compliancePage.location, quote: compliancePage.text),
+            RequirementCandidate(lot: nil, title: "Civilinės atsakomybės draudimas",
+                                 location: compliancePage.location, quote: compliancePage.text)
+        ], documentID: complianceDocument.id)
+        let priorProfile = try store.companyProfile()
+        var complianceProfile = priorProfile
+        complianceProfile.certificates = "ISO 9001, galiojimas netikrintas"
+        complianceProfile.insurance = ""
+        try store.saveCompanyProfile(complianceProfile)
+        guard let complianceAction = LocalTenderAgent.action(for: "Patikrink, ar įmonė atitinka reikalavimus."),
+              complianceAction == .checkCompanyCompliance,
+              LocalTenderAgent.action(for: "Kokių dokumentų dar trūksta?") == .checkCompanyCompliance else {
+            throw TenderError.invalidInput("Agentas neatpažino įmonės atitikties patikros komandos.")
+        }
+        let complianceRequirements = try store.requirements(for: complianceTender)
+        let complianceReport = try LocalTenderAgent(store: store).run(complianceAction, tenderID: complianceTender)
+        guard complianceReport.contains("Atitiktis nenustatyta"),
+              complianceReport.contains("ISO 9001, galiojimas netikrintas"),
+              complianceReport.contains("Draudimas: profilyje neįrašyta"),
+              complianceReport.contains("\(complianceDocument.filename), Eilutė 2"),
+              complianceReport.contains("automatiškai nustatyti negalima"),
+              try store.requirements(for: complianceTender) == complianceRequirements,
+              try store.companyProfile() == complianceProfile,
+              try store.agentActionHistory(tenderID: complianceTender).contains(where: {
+                  $0.action == complianceAction.rawValue && $0.status == "completed"
+              }) else {
+            throw TenderError.unreadable("Įmonės duomenų patikra nepateikė šaltinio ir apribojimų arba pakeitė duomenis.")
+        }
+        try store.saveCompanyProfile(priorProfile)
+        print("GERAI: įmonės profilio duomenys palyginti su reikalavimais, atitiktis ir dokumentų galiojimas nebuvo išgalvoti")
         let tenderID = try store.createTender(title: "Šaltinių patikros konkursas")
         let page1 = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris ABC-42. Kabelis 2 m. Laidas 2 m. Suma 12,5 EUR.")
         let page2 = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris XYZ-99.")

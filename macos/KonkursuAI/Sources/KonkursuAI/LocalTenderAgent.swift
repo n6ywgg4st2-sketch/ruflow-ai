@@ -13,6 +13,7 @@ enum LocalTenderAction: String, CaseIterable {
     case calculateEstimate
     case generateProposalPackage
     case calculateSellingPrices
+    case checkCompanyCompliance
 
     var description: String {
         switch self {
@@ -28,6 +29,7 @@ enum LocalTenderAction: String, CaseIterable {
         case .calculateEstimate: "Apskaičiuoti patvirtintų pozicijų sumą ir planuojamą pelną po rezervo."
         case .generateProposalPackage: "Atverti vidinio pasiūlymo paketo juodraščio patvirtinimą."
         case .calculateSellingPrices: "Parengti antkainio pasiūlymų peržiūrą."
+        case .checkCompanyCompliance: "Palyginti reikalavimus su nepatvirtintais įmonės profilio duomenimis."
         }
     }
 
@@ -65,6 +67,10 @@ struct LocalTenderAgent {
         if normalized.hasPrefix("isanalizuok") && normalized.contains("konkurs") { return .analyzeTender }
         if normalized.hasPrefix("surask") && normalized.contains("medziag") { return .extractMaterials }
         if normalized.hasPrefix("pritaikyk") && normalized.contains("antkain") { return .calculateSellingPrices }
+        if normalized.contains("reikalavim") && (normalized.contains("imone") || normalized.contains("atitink")) {
+            return .checkCompanyCompliance
+        }
+        if normalized.contains("dokument") && normalized.contains("trukst") { return .checkCompanyCompliance }
         if normalized.contains("paruosk pasiulym") { return .generateProposalPackage }
         if normalized.contains("uzpildyk") {
             if normalized.contains("excel") { return .prepareExcel }
@@ -195,6 +201,40 @@ struct LocalTenderAgent {
                 } else {
                     result = "Planuojamo pelno nustatyti negalima: reikia visų patvirtintų pardavimo kainų, kiekių, vienodos valiutos ir kiekvienos pozicijos visų vieneto išlaidų."
                 }
+            case .checkCompanyCompliance:
+                let requirements = try store.requirements(for: tenderID).filter { $0.status != .rejected }
+                let profile = try store.companyProfile()
+                let categories: [(label: String, keywords: [String], value: String)] = [
+                    ("Sertifikatai", ["sertifikat", "atestat"], profile.certificates),
+                    ("Draudimas", ["draudim"], profile.insurance),
+                    ("Patirtis ir projektai", ["patirt", "projekt"], profile.projects),
+                    ("Kvalifikacija", ["kvalifik", "specialist"], profile.qualifications)
+                ]
+                let header = "Atitiktis nenustatyta. Įmonės profilio įrašai nėra patikrinti dokumentai; dokumentų buvimas, galiojimas ir atitikimas sąlygoms nepatikrinti. Kurie dokumentai iš tikrųjų trūksta, automatiškai nustatyti negalima."
+                guard !requirements.isEmpty else {
+                    result = header + " Konkurse išsaugotų reikalavimų nėra; tai nereiškia, kad jų nėra dokumentuose."
+                    break
+                }
+                let lines = requirements.map { requirement -> String in
+                    let text = (requirement.title + " " + requirement.source.quote)
+                        .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
+                    let relevant = categories.filter { category in category.keywords.contains { text.contains($0) } }
+                    let information: String
+                    if relevant.isEmpty {
+                        information = "Automatiškai susieti su įmonės profiliu nepavyko; būtina patikrinti rankiniu būdu."
+                    } else {
+                        information = relevant.map { category in
+                            let value = category.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return value.isEmpty
+                                ? "\(category.label): profilyje neįrašyta."
+                                : "\(category.label), nepatikrintas profilio įrašas: \(value)"
+                        }.joined(separator: " ")
+                    }
+                    let review = requirement.status == .confirmed ? "reikalavimas peržiūrėtas" : "reikalavimas nepatvirtintas"
+                    let source = "\(requirement.source.filename), \(requirement.source.location)"
+                    return "\(requirement.title) (\(review); šaltinis: \(source)): \(information)"
+                }
+                result = header + "\n" + lines.joined(separator: "\n")
             }
             try store.finishAgentAction(id: eventID, status: "completed", result: result)
             return result
@@ -212,7 +252,7 @@ struct LocalTenderAgent {
     func runInteractive(_ action: LocalTenderAction, tenderID: String,
                         workflow: TenderWorkflow, command: String = "") async throws -> LocalTenderActionResponse {
         switch action {
-        case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate:
+        case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate, .checkCompanyCompliance:
             return LocalTenderActionResponse(message: try run(action, tenderID: tenderID), openFormPreview: false)
         default:
             break
@@ -254,7 +294,7 @@ struct LocalTenderAgent {
                     message: "Parengta \(proposals.count) pozicijų peržiūra. Antkainis skaičiuojamas nuo visų įvestų išlaidų; pozicijos su trūkstamomis išlaidomis praleistos. Pakeitimus reikia patvirtinti.",
                     openFormPreview: false, markupPercent: markup
                 )
-            case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate:
+            case .detectMissingInformation, .compareSupplierPrices, .compareDocumentVersions, .calculateEstimate, .checkCompanyCompliance:
                 throw TenderError.invalidInput("Šis veiksmas turi būti vykdomas skaitymo režimu.")
             }
             try store.finishAgentAction(id: eventID, status: "completed", result: response.message)

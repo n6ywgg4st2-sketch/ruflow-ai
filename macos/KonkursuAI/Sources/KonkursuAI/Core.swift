@@ -730,18 +730,21 @@ final class TenderStore: ObservableObject {
             SELECT id,lot,title,mandatory,status,source_json FROM requirements
             WHERE tender_id=\(literal(tenderID)) ORDER BY created_at,title;
             """
-        ).compactMap { row in
+        ).map { row in
             guard let id = row["id"], let title = row["title"], let sourceJSON = row["source_json"],
-                  let source = try? JSONDecoder().decode(Evidence.self, from: Data(sourceJSON.utf8)) else {
-                return nil
+                  let statusValue = row["status"], let status = ReviewStatus(rawValue: statusValue) else {
+                throw TenderError.database("Neteisingas išsaugotas reikalavimas arba jo būsena.")
             }
+            let source: Evidence
+            do { source = try JSONDecoder().decode(Evidence.self, from: Data(sourceJSON.utf8)) }
+            catch { throw TenderError.database("Nepavyko perskaityti reikalavimo „\(title)“ šaltinio: \(error.localizedDescription)") }
             return TenderRequirement(
                 id: id,
                 tenderID: tenderID,
                 lot: row["lot"],
                 title: title,
                 mandatory: row["mandatory"] == "1",
-                status: ReviewStatus(rawValue: row["status"] ?? "suggested") ?? .suggested,
+                status: status,
                 source: source
             )
         }
