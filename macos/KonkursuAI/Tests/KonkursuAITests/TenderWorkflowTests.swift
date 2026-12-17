@@ -370,7 +370,7 @@ final class TenderWorkflowTests: XCTestCase {
             ]
         )
         context.textPosition = CGPoint(x: 40, y: 75)
-        context.draw(CTLineCreateWithAttributedString(text))
+        CTLineDraw(CTLineCreateWithAttributedString(text), context)
         let image = try XCTUnwrap(context.makeImage())
 
         let pages = try TesseractOCR.recognize(image, location: "Sintetinis OCR puslapis")
