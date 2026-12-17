@@ -66,6 +66,67 @@ struct DocumentFillCheck {
         print("GERAI: atpažinta 50 XLSX lentelės pozicijų")
         setenv("KONKURSUAI_DATA_DIR", file("Duomenu_baze").path, 1)
         let store = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
+        let templateHash = try TemplateMappings.fingerprint(excel)
+        let templateMapping = ApprovedTemplateMapping(target: "G2", key: "company_code",
+                                                       worksheet: rows[0].worksheet, valueType: .text)
+        try TemplateMappings.save([templateMapping], fileType: "xlsx", fingerprint: templateHash,
+                                  allowedKeys: ["company_code"], store: store)
+        let reopenedMappingStore = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
+        guard try TemplateMappings.load(fileType: "xlsx", fingerprint: templateHash,
+                                        allowedKeys: ["company_code"], store: reopenedMappingStore) == [templateMapping],
+              try TemplateMappings.load(fileType: "xlsx", fingerprint: String(repeating: "0", count: 64),
+                                        allowedKeys: ["company_code"], store: reopenedMappingStore) == nil else {
+            throw TenderError.unreadable("Šablono susiejimas neišsaugotas arba pritaikytas kitam šablonui.")
+        }
+        let restricted = ApprovedTemplateMapping(target: "G3", key: "unit_cost",
+                                                  worksheet: "xl/worksheets/sheet1.xml", valueType: .currency)
+        var unsafeMappingRejected = false
+        do {
+            try TemplateMappings.save([restricted], fileType: "xlsx", fingerprint: templateHash,
+                                      allowedKeys: ["unit_cost"], store: store)
+        } catch TenderError.invalidInput { unsafeMappingRejected = true }
+        guard unsafeMappingRejected,
+              try TemplateMappings.load(fileType: "xlsx", fingerprint: templateHash,
+                                        allowedKeys: ["company_code"], store: store) == [templateMapping] else {
+            throw TenderError.unreadable("Nesaugus šablono laukas nebuvo atmestas arba pakeitė patvirtintą susiejimą.")
+        }
+        var absentSourceRejected = false
+        do {
+            _ = try TemplateMappings.load(fileType: "xlsx", fingerprint: templateHash, allowedKeys: [], store: store)
+        } catch TenderError.invalidInput { absentSourceRejected = true }
+        guard absentSourceRejected else {
+            throw TenderError.unreadable("Atkurtas šablono susiejimas be patvirtinto reikšmės šaltinio.")
+        }
+        let currentValue = "SYN-IMONE-2026"
+        guard let restored = try TemplateMappings.load(fileType: "xlsx", fingerprint: templateHash,
+                                                        allowedKeys: ["company_code"], store: reopenedMappingStore) else {
+            throw TenderError.unreadable("Nepavyko atkurti šablono susiejimų.")
+        }
+        let restoredExcel = file("Atkurto_sablono_perziura.xlsx")
+        _ = try DocumentFiller.fillExcel(source: excel, destination: restoredExcel, mappings: restored.map {
+            ExcelCellMapping(worksheet: $0.worksheet, cell: $0.target, value: currentValue, valueType: $0.valueType)
+        })
+        guard try DocumentFiller.excelTableRows(at: restoredExcel).first?.price == currentValue,
+              try Data(contentsOf: excel) == originalExcel else {
+            throw TenderError.unreadable("Atkurtas susiejimas nepritaikė naujos reikšmės arba pakeitė šabloną.")
+        }
+        let wordHash = try TemplateMappings.fingerprint(word)
+        let wordTemplateMapping = ApprovedTemplateMapping(target: "{{company_name}}", key: "company_name",
+                                                           worksheet: "", valueType: .text)
+        try TemplateMappings.save([wordTemplateMapping], fileType: "docx", fingerprint: wordHash,
+                                  allowedKeys: ["company_name"], store: store)
+        guard let restoredWord = try TemplateMappings.load(fileType: "docx", fingerprint: wordHash,
+                                                            allowedKeys: ["company_name"], store: reopenedMappingStore),
+              restoredWord == [wordTemplateMapping] else {
+            throw TenderError.unreadable("Nepavyko atkurti Word šablono susiejimo.")
+        }
+        let restoredWordURL = file("Atkurto_sablono_perziura.docx")
+        _ = try DocumentFiller.fillWord(source: word, destination: restoredWordURL,
+                                        values: [restoredWord[0].key: currentValue])
+        guard try DocumentProcessor.read(restoredWordURL).contains(where: { $0.text.contains(currentValue) }),
+              try Data(contentsOf: word) == originalWord else {
+            throw TenderError.unreadable("Atkurtas Word susiejimas neužpildė kopijos arba pakeitė originalą.")
+        }
         let pendingTender = try store.createTender(title: "Apdorojimo atkūrimo testas")
         let pendingDocument = try store.importDocument(tenderID: pendingTender, sourceURL: excel)
         let workflow = TenderWorkflow(store: store)
@@ -750,6 +811,26 @@ struct DocumentFillCheck {
         annotation.widgetStringValue = ""
         page.addAnnotation(annotation)
         guard document.write(to: file("Konkursas.pdf")) else { throw TenderError.database("Nepavyko sukurti PDF.") }
+        let pdfTemplateURL = file("Konkursas.pdf")
+        let pdfHash = try TemplateMappings.fingerprint(pdfTemplateURL)
+        let pdfMapping = ApprovedTemplateMapping(target: "company", key: "company_name",
+                                                  worksheet: "", valueType: .text)
+        try TemplateMappings.save([pdfMapping], fileType: "pdf", fingerprint: pdfHash,
+                                  allowedKeys: ["company_name"], store: store)
+        guard let restoredPDF = try TemplateMappings.load(fileType: "pdf", fingerprint: pdfHash,
+                                                           allowedKeys: ["company_name"], store: reopenedMappingStore),
+              restoredPDF == [pdfMapping] else {
+            throw TenderError.unreadable("Nepavyko atkurti PDF šablono susiejimo.")
+        }
+        let restoredPDFURL = file("Atkurto_sablono_perziura.pdf")
+        _ = try DocumentFiller.fillPDF(source: pdfTemplateURL, destination: restoredPDFURL,
+                                       values: [restoredPDF[0].target: currentValue])
+        guard PDFDocument(url: restoredPDFURL)?.page(at: 0)?.annotations.contains(where: {
+            $0.widgetStringValue == currentValue
+        }) == true else {
+            throw TenderError.unreadable("Atkurtas PDF susiejimas neužpildė formos kopijos.")
+        }
+        print("GERAI: išsaugoti ir atkurti Excel, Word bei PDF šablonų susiejimai, kopijose panaudotos dabartinės reikšmės")
         let positioned = PDFPositionedText(page: 1, bounds: CGRect(x: 50, y: 600, width: 250, height: 25), value: "JUODRAŠTIS – trūksta 5 kainų")
         let preview = try DocumentFiller.previewPDF(source: file("Konkursas.pdf"), values: ["company": "UAB Ąžuolas"], positioned: [positioned])
         guard preview.page(at: 0)?.annotations.contains(where: { $0.contents == positioned.value }) == true else {

@@ -96,6 +96,10 @@ visų PVM tarifų. Tai dar nėra galutinio pasiūlymo patvirtinimas. Dabartinis
 formų pildymas kuria tik naudotojo peržiūrimus juodraščius: automatinės galutinio
 eksporto patikros ir slapto vidinio turinio aptikimo esamuose šablonuose nėra.
 Prieš dalydamasis naudotojas turi patikrinti visą dokumento turinį.
+Formos peržiūroje galima išsaugoti ir atkurti patvirtintus laukų susiejimus.
+Jie saugomi tik tam pačiam failo SHA-256 ir tik į turimus leidžiamus laukus;
+pačios reikšmės, rankiniai įrašai ir kainos nesaugomi. Atkūrus naudojamos
+dabartinės reikšmės, kurias prieš kuriant kopiją būtina peržiūrėti.
 
 Mygtukas „Paruošti pasiūlymo paketo juodraštį“ sukuria septynis atskirus
 aplankus pasirinktoje vietoje. Į juos nukopijuojami pagal kontrolines sumas

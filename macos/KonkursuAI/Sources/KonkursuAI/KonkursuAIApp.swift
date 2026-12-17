@@ -1552,6 +1552,7 @@ private struct DocumentFillView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: TenderStore
     @State private var sourceURL: URL?
+    @State private var sourceFingerprint: String?
     @State private var hasSecurityAccess = false
     @State private var mappings: [FillMappingRow] = []
     @State private var excelRows: [ExcelTableRow] = []
@@ -1578,9 +1579,11 @@ private struct DocumentFillView: View {
         }
     }
 
-    private var values: [String: String] {
+    private var values: [String: String] { currentValues(profile: try? store.companyProfile()) }
+
+    private func currentValues(profile: CompanyProfile?) -> [String: String] {
         var result: [String: String] = [:]
-        if let profile = try? store.companyProfile() {
+        if let profile {
             result.merge([
                 "company_name": profile.name,
                 "company_code": profile.companyCode,
@@ -1618,6 +1621,15 @@ private struct DocumentFillView: View {
                 Button("Pasirinkti DOCX, XLSX arba PDF…") { chooseSource() }
                     .disabled(isExporting || isScanningPDF)
                 if let sourceURL { Text(sourceURL.lastPathComponent).lineLimit(1) }
+            }
+            if sourceFingerprint != nil {
+                HStack {
+                    Button("Išsaugoti patvirtintus susiejimus") { saveTemplateMappings() }
+                    Button("Atkurti šablono susiejimus") { restoreTemplateMappings() }
+                }
+                .disabled(isExporting || isScanningPDF)
+                Text("Išsaugomi tik laukų susiejimai, ne reikšmės ar ranka įrašytos kainos. Atkūrus būtina peržiūra.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if !sourceSummary.isEmpty {
                 Text(sourceSummary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -1864,6 +1876,7 @@ private struct DocumentFillView: View {
         if hasSecurityAccess { sourceURL?.stopAccessingSecurityScopedResource() }
         hasSecurityAccess = url.startAccessingSecurityScopedResource()
         sourceURL = url
+        sourceFingerprint = nil
         mappings = []
         excelRows = []
         excelWorksheets = []
@@ -1913,6 +1926,55 @@ private struct DocumentFillView: View {
             default:
                 throw TenderError.invalidInput("Palaikomi tik DOCX, XLSX ir PDF šablonai.")
             }
+            sourceFingerprint = try TemplateMappings.fingerprint(url)
+        } catch { message = error.localizedDescription }
+    }
+
+    private func checkedTemplateFingerprint() throws -> String {
+        guard let url = sourceURL, let expected = sourceFingerprint,
+              try TemplateMappings.fingerprint(url) == expected else {
+            throw TenderError.invalidInput("Šablonas pasikeitė arba nepasirinktas. Pasirinkite jį iš naujo.")
+        }
+        return expected
+    }
+
+    private func saveTemplateMappings() {
+        do {
+            let fingerprint = try checkedTemplateFingerprint()
+            let current = currentValues(profile: try store.companyProfile())
+            let mappingsToSave = mappings.filter { !$0.key.isEmpty }.map {
+                ApprovedTemplateMapping(target: $0.target, key: $0.key, worksheet: $0.worksheet, valueType: $0.valueType)
+            }
+            try TemplateMappings.save(mappingsToSave, fileType: fileType, fingerprint: fingerprint,
+                                      allowedKeys: Set(current.keys), store: store)
+            let skipped = mappings.count - mappingsToSave.count
+            message = "Išsaugota \(mappingsToSave.count) šablono susiejimų; \(skipped) rankinių susiejimų praleista. Reikšmės ir ranka įrašytos kainos neišsaugotos."
+        } catch { message = error.localizedDescription }
+    }
+
+    private func restoreTemplateMappings() {
+        do {
+            let fingerprint = try checkedTemplateFingerprint()
+            let current = currentValues(profile: try store.companyProfile())
+            guard let saved = try TemplateMappings.load(fileType: fileType, fingerprint: fingerprint,
+                                                         allowedKeys: Set(current.keys), store: store) else {
+                throw TenderError.invalidInput("Šiam nepakitusiam šablonui išsaugotų susiejimų nėra.")
+            }
+            let targets = Set(mappings.map(\.target))
+            let worksheetPaths = Set(excelWorksheets.map(\.path))
+            guard saved.allSatisfy({ mapping in
+                fileType == "xlsx"
+                    ? worksheetPaths.contains(mapping.worksheet)
+                        && mapping.target.range(of: #"^[A-Z]+[1-9][0-9]*$"#, options: .regularExpression) != nil
+                    : targets.contains(mapping.target)
+            }) else {
+                throw TenderError.invalidInput("Išsaugoti susiejimai neatitinka dabartinės šablono struktūros.")
+            }
+            mappings = saved.map {
+                FillMappingRow(target: $0.target, key: $0.key, value: current[$0.key] ?? "",
+                               worksheet: $0.worksheet, valueType: $0.valueType)
+            }
+            message = "Atkurta \(mappings.count) susiejimų. Patikrinkite reikšmes ir dokumentą prieš kurdami kopiją."
         } catch { message = error.localizedDescription }
     }
 

@@ -1,7 +1,7 @@
 import Foundation
 import PDFKit
 
-enum ExcelValueType: String, CaseIterable {
+enum ExcelValueType: String, CaseIterable, Codable {
     case text, decimal, integer, currency, percentage, date
 
     var label: String {
