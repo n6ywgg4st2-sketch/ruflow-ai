@@ -1,9 +1,39 @@
 import Combine
 import Foundation
 
+enum PreparationStage: String, CaseIterable {
+    case documents = "Dokumentų nuskaitymas"
+    case analysis = "Konkurso laukų analizė"
+    case materials = "Medžiagų ir reikalavimų ištraukimas"
+    case prices = "Kainynų patikra"
+    case estimate = "Sąmatos perskaičiavimas"
+    case forms = "Pasiūlymo formų peržiūra"
+    case complete = "Paruošta peržiūrėti"
+    case failed = "Nepavyko užbaigti"
+}
+
+struct PreparationProgress: Equatable {
+    var stage: PreparationStage
+    var detail: String
+    var fraction: Double
+}
+
+struct PreparationSummary {
+    var documentCount: Int
+    var materialCount: Int
+    var requirementCount: Int
+    var exactPriceCandidateCount: Int
+    var missingPriceCount: Int
+    var totalEstimate: Decimal?
+    var isEstimateComplete: Bool
+}
+
 @MainActor
 final class TenderWorkflow: ObservableObject {
+    @Published private(set) var preparationProgress: PreparationProgress?
+    @Published private(set) var isPreparing = false
     private let store: TenderStore
+    private var processingTasks: [String: Task<Void, Never>] = [:]
 
     init(store: TenderStore) {
         self.store = store
@@ -11,13 +41,13 @@ final class TenderWorkflow: ObservableObject {
 
     func importDocument(tenderID: String, from url: URL) throws {
         let document = try store.importDocument(tenderID: tenderID, sourceURL: url)
-        Task { await processDocument(document.id) }
+        startProcessing(document.id)
     }
 
     func resumePendingDocuments() {
         do {
             for document in try store.allDocumentsNeedingProcessing() {
-                Task { await processDocument(document.id) }
+                startProcessing(document.id)
             }
         } catch {
             store.setError(error)
@@ -26,6 +56,99 @@ final class TenderWorkflow: ObservableObject {
 
     func analyzeAgain(documentID: String) {
         Task { await analyzeFields(documentID: documentID) }
+    }
+
+    func analyzeAndPrepare(tenderID: String) async throws -> PreparationSummary {
+        guard !isPreparing else {
+            throw TenderError.invalidInput("Konkurso analizė jau vykdoma.")
+        }
+        isPreparing = true
+        defer { isPreparing = false }
+        do {
+            update(.documents, "Nuskaitomi įkelti dokumentai.", 0.05)
+            var documents = store.documents.filter { $0.tenderID == tenderID }
+            guard !documents.isEmpty else {
+                throw TenderError.invalidInput("Pirmiausia įkelkite konkurso dokumentus.")
+            }
+            for document in documents where document.status == .processing {
+                if let task = processingTasks[document.id] { await task.value }
+            }
+            documents = store.documents.filter { $0.tenderID == tenderID }
+            let unreadable = documents.filter { $0.status == .unreadable }
+            guard unreadable.isEmpty else {
+                throw TenderError.unreadable("Neperskaitytų dokumentų: \(unreadable.map(\.filename).joined(separator: ", ")).")
+            }
+            let readyDocuments = documents.filter { $0.status == .ready }
+            guard !readyDocuments.isEmpty else {
+                throw TenderError.unreadable("Nė vienas konkurso dokumentas nėra paruoštas analizei.")
+            }
+
+            guard let client = try configuredModelClient() else {
+                throw TenderError.modelUnavailable(
+                    "Dokumentų tekstas paruoštas, tačiau AI analizė neprieinama. Nustatymuose importuokite llama.cpp ir GGUF modelį."
+                )
+            }
+            let fields = try store.fields(forTenderID: tenderID)
+            for (index, document) in readyDocuments.enumerated() {
+                let fraction = 0.12 + 0.45 * Double(index) / Double(readyDocuments.count)
+                update(.analysis, "Analizuojamas „\(document.filename)“ (\(index + 1)/\(readyDocuments.count)).", fraction)
+                let pages = try store.pages(for: document.id)
+                let suggestions = try await Task.detached(priority: .userInitiated) {
+                    try client.extractFields(document: document, pages: pages, fields: fields)
+                }.value
+                try store.saveSuggestions(suggestions, tenderID: tenderID)
+
+                update(.materials, "Ištraukiamos medžiagos ir reikalavimai iš „\(document.filename)“. ", fraction + 0.02)
+                let materials = try await Task.detached(priority: .userInitiated) {
+                    try client.extractMaterials(document: document, pages: pages)
+                }.value
+                try store.saveMaterialSuggestions(materials, documentID: document.id)
+                let requirements = try await Task.detached(priority: .userInitiated) {
+                    try client.extractRequirements(pages: pages)
+                }.value
+                try store.saveRequirementSuggestions(requirements, documentID: document.id)
+            }
+
+            update(.prices, "Ieškomi tik tikslūs pavadinimo, specifikacijos ir vieneto atitikmenys; kainos automatiškai nepatvirtinamos.", 0.68)
+            let materials = try store.materials(for: tenderID)
+            let date = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+            var exactPriceCandidateCount = 0
+            for material in materials where material.status != .confirmed && material.unitCost == nil {
+                guard let unit = material.unit else {
+                    store.setPriceCandidates([], materialID: material.id)
+                    continue
+                }
+                let match = try store.exactPriceMatch(
+                    name: material.name,
+                    specification: material.specification,
+                    unit: unit,
+                    currency: material.currency ?? "EUR",
+                    date: date
+                )
+                store.setPriceCandidates(match.candidates, materialID: material.id)
+                exactPriceCandidateCount += match.candidates.count
+            }
+
+            update(.estimate, "Sąmata skaičiuojama programos Decimal aritmetika.", 0.82)
+            let estimate = try makeEstimate(materials: materials)
+            let requirements = try store.requirements(for: tenderID)
+            update(.forms, "Dokumentų formos parenkamos ir užpildomos tik atskirame peržiūros lange; originalai neliečiami.", 0.94)
+            let summary = PreparationSummary(
+                documentCount: readyDocuments.count,
+                materialCount: materials.count,
+                requirementCount: requirements.count,
+                exactPriceCandidateCount: exactPriceCandidateCount,
+                missingPriceCount: estimate.missingPriceItems.count,
+                totalEstimate: estimate.total,
+                isEstimateComplete: estimate.total != nil
+            )
+            let estimateText = estimate.total.map { "\(NSDecimalNumber(decimal: $0).stringValue) EUR" } ?? "neapskaičiuota – trūksta kainų"
+            update(.complete, "Dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount); tikslių kainų kandidatų: \(summary.exactPriceCandidateCount); be kainos: \(summary.missingPriceCount); sąmata: \(estimateText). Kainų kandidatus patvirtinkite rankiniu būdu.", 1)
+            return summary
+        } catch {
+            update(.failed, error.localizedDescription, preparationProgress?.fraction ?? 0)
+            throw error
+        }
     }
 
     func ask(_ question: String, tenderID: String) async throws -> ChatAnswer {
@@ -54,6 +177,15 @@ final class TenderWorkflow: ObservableObject {
         }.value
     }
 
+    private func startProcessing(_ id: String) {
+        guard processingTasks[id] == nil else { return }
+        processingTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            await self.processDocument(id)
+            self.processingTasks[id] = nil
+        }
+    }
+
     private func processDocument(_ id: String) async {
         guard let document = try? store.documentRecord(id: id) else { return }
         let url = store.documentURL(document)
@@ -67,6 +199,37 @@ final class TenderWorkflow: ObservableObject {
             try? store.setDocumentStatus(id, status: .unreadable, error: error.localizedDescription)
             store.setError(error)
         }
+    }
+
+    private func update(_ stage: PreparationStage, _ detail: String, _ fraction: Double) {
+        preparationProgress = PreparationProgress(stage: stage, detail: detail, fraction: fraction)
+    }
+
+    private func makeEstimate(materials: [TenderMaterial]) throws -> CostEstimate {
+        let estimateMaterials = try materials.map { item -> EstimateMaterial in
+            guard let quantityText = item.quantity,
+                  let quantity = CostCalculator.parseDecimal(quantityText),
+                  quantity > 0 else {
+                throw TenderError.invalidInput("Nurodykite teigiamą kiekį pozicijai „\(item.name)“.")
+            }
+            return EstimateMaterial(id: item.id, name: item.name, quantity: quantity, unitCost: item.unitCost)
+        }
+        func setting(_ key: String, fallback: String) throws -> Decimal {
+            let raw = try store.setting(key: key) ?? fallback
+            guard let value = CostCalculator.parseDecimal(raw), value >= 0 else {
+                throw TenderError.invalidInput("Sąmatos parametras „\(key)“ turi būti neneigiamas skaičius.")
+            }
+            return value
+        }
+        return try CostCalculator.calculate(CostingInput(
+            materials: estimateMaterials,
+            labor: try setting("cost_labor", fallback: "0"),
+            transport: try setting("cost_transport", fallback: "0"),
+            additional: try setting("cost_additional", fallback: "0"),
+            reservePercent: try setting("cost_reserve", fallback: "0"),
+            markupPercent: try setting("cost_markup", fallback: "0"),
+            vatPercent: try setting("cost_vat", fallback: "21")
+        ))
     }
 
     private func analyzeFields(documentID: String) async {
@@ -112,7 +275,8 @@ final class TenderWorkflow: ObservableObject {
     private func configuredModelClient() throws -> LocalModelClient? {
         let configuredPath = try store.setting(key: "llama_cli_path") ?? ""
         let executable = configuredPath.isEmpty ? (LocalModelClient.bundledExecutablePath ?? "") : configuredPath
-        let model = try store.setting(key: "gguf_model_path") ?? ""
+        let configuredModel = try store.setting(key: "gguf_model_path") ?? ""
+        let model = configuredModel.isEmpty ? (LocalModelClient.bundledModelPath ?? "") : configuredModel
         guard !executable.isEmpty, !model.isEmpty else { return nil }
         return LocalModelClient(executablePath: executable, modelPath: model)
     }

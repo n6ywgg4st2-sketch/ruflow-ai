@@ -58,6 +58,7 @@ private struct TenderDashboard: View {
     @State private var isShowingSettings = false
     @State private var isShowingCompany = false
     @State private var isShowingPriceLists = false
+    @State private var isShowingDocumentFiller = false
     @State private var isCreatingField = false
     @State private var selectedEvidence: Evidence?
     @State private var chatQuestion = ""
@@ -109,6 +110,12 @@ private struct TenderDashboard: View {
                 } label: {
                     Label("Kainynai", systemImage: "list.bullet.rectangle")
                 }
+                Button {
+                    isShowingDocumentFiller = true
+                } label: {
+                    Label("Pildyti formą", systemImage: "doc.text.magnifyingglass")
+                }
+                .disabled(selectedTender == nil)
             }
         }
         .fileImporter(
@@ -125,6 +132,9 @@ private struct TenderDashboard: View {
         }
         .sheet(isPresented: $isShowingPriceLists) {
             PriceListsView(store: store)
+        }
+        .sheet(isPresented: $isShowingDocumentFiller) {
+            DocumentFillView(store: store)
         }
         .sheet(isPresented: $isCreatingField) {
             FieldEditorView(store: store) { field in
@@ -210,6 +220,7 @@ private struct TenderDashboard: View {
                 Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
+                        preparationSection(tender: tender)
                         documentsSection
                         Divider()
                         fieldsSection
@@ -234,6 +245,35 @@ private struct TenderDashboard: View {
                 )
             }
         }
+    }
+
+    private func preparationSection(tender: TenderRecord) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Button {
+                startPreparation(tenderID: tender.id)
+            } label: {
+                Label("Analizuoti ir paruošti pasiūlymą", systemImage: "sparkles.rectangle.stack")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(workflow.isPreparing || store.documents.filter({ $0.tenderID == tender.id }).isEmpty)
+            if let progress = workflow.preparationProgress {
+                ProgressView(value: progress.fraction)
+                HStack {
+                    Text(progress.stage.rawValue).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text("\(Int(progress.fraction * 100))%").font(.caption.monospacedDigit())
+                }
+                Text(progress.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            } else {
+                Text("Nuskaitys dokumentus, ištrauks laukus, medžiagas ir reikalavimus, patikrins tikslius kainyno kandidatus bei perskaičiuos sąmatą. Kainos ir dokumentų kopijos nepatvirtinamos automatiškai.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var documentsSection: some View {
@@ -449,10 +489,51 @@ private struct TenderDashboard: View {
         Task {
             defer { isAsking = false }
             do {
-                chatAnswer = try await workflow.ask(question, tenderID: tenderID)
+                let normalized = question.lowercased()
+                let fillRequested = [
+                    "užpildyk excel", "užpildyk word", "užpildyk pdf",
+                    "užpildyk dokument", "užpildyk pasiūlym"
+                ].contains(where: normalized.contains)
+                let prepareRequested = [
+                    "išanalizuok konkurs", "surask visas medžiag", "priskirk kain",
+                    "trūkstamų kain", "trūkstamas kain", "patikrink trūkstamus dokument",
+                    "paruošk pasiūlym"
+                ].contains(where: normalized.contains)
+                var preparation: PreparationSummary?
+                if prepareRequested {
+                    preparation = try await workflow.analyzeAndPrepare(tenderID: tenderID)
+                }
+                if fillRequested || normalized.contains("paruošk pasiūlym") {
+                    isShowingDocumentFiller = true
+                    if let preparation {
+                        chatAnswer = ChatAnswer(
+                            answer: "Atlikta vietinė analizė: \(preparation.documentCount) dokumentų, \(preparation.materialCount) medžiagų ir \(preparation.requirementCount) reikalavimų. Dabar atverta dokumento kopijos peržiūra; pasirinkite šabloną ir patvirtinkite eksportą.",
+                            citations: []
+                        )
+                    } else {
+                        chatAnswer = ChatAnswer(
+                            answer: "Atverta dokumento kopijos peržiūra. Pasirinkite DOCX, XLSX arba PDF šabloną; prieš eksportą patikrinkite susiejimus. Originalas nebus pakeistas.",
+                            citations: []
+                        )
+                    }
+                } else if let preparation {
+                    chatAnswer = ChatAnswer(
+                        answer: "Analizė baigta: \(preparation.documentCount) dokumentų, \(preparation.materialCount) medžiagų, \(preparation.requirementCount) reikalavimų. Kainyno atitikmenų kandidatų: \(preparation.exactPriceCandidateCount); pozicijų be kainos: \(preparation.missingPriceCount). Sąmata \(preparation.isEstimateComplete ? "apskaičiuota: \(preparation.totalEstimate.map { NSDecimalNumber(decimal: $0).stringValue } ?? "") EUR" : "negalutinė – kainų trūksta"). Patvirtinkite kainas medžiagų lange.",
+                        citations: []
+                    )
+                } else {
+                    chatAnswer = try await workflow.ask(question, tenderID: tenderID)
+                }
             } catch {
                 localError = error.localizedDescription
             }
+        }
+    }
+
+    private func startPreparation(tenderID: String) {
+        Task {
+            do { _ = try await workflow.analyzeAndPrepare(tenderID: tenderID) }
+            catch { localError = error.localizedDescription }
         }
     }
 
@@ -722,6 +803,7 @@ private struct MaterialEditorView: View {
                                 unitCost = NSDecimalNumber(decimal: item.unitPrice).stringValue
                                 currency = item.currency
                                 priceMatches = []
+                                if let material { store.setPriceCandidates([], materialID: material.id) }
                             }
                             .buttonStyle(.link)
                         }
@@ -749,11 +831,20 @@ private struct MaterialEditorView: View {
             unit = material.unit ?? ""
             unitCost = material.unitCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             currency = material.currency ?? "EUR"
+            priceMatches = store.priceCandidates(for: material.id)
         }
-        .onChange(of: name) { _, _ in priceMatches = [] }
-        .onChange(of: specification) { _, _ in priceMatches = [] }
-        .onChange(of: unit) { _, _ in priceMatches = [] }
-        .onChange(of: currency) { _, _ in priceMatches = [] }
+        .onChange(of: name) { _, value in
+            if value != material?.name { clearPriceMatches() }
+        }
+        .onChange(of: specification) { _, value in
+            if value != material?.specification { clearPriceMatches() }
+        }
+        .onChange(of: unit) { _, value in
+            if value != material?.unit { clearPriceMatches() }
+        }
+        .onChange(of: currency) { _, value in
+            if value != (material?.currency ?? "EUR") { clearPriceMatches() }
+        }
     }
 
     private func findPrices() {
@@ -769,10 +860,16 @@ private struct MaterialEditorView: View {
                 currency: currency, date: String(date)
             )
             priceMatches = match.candidates
+            if let material { store.setPriceCandidates(match.candidates, materialID: material.id) }
             errorMessage = priceMatches.isEmpty
                 ? "Tikslaus atitikmens nerasta. Kaina lieka neįvesta."
                 : "Pasirinkite kainą. Patikrinkite technines charakteristikas ir tiekėją."
         } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func clearPriceMatches() {
+        priceMatches = []
+        if let material { store.setPriceCandidates([], materialID: material.id) }
     }
 
     private func save() {
@@ -1024,25 +1121,288 @@ private struct SourcePageView: View {
     }
 }
 
+private struct FillMappingRow: Identifiable {
+    let id = UUID()
+    var target: String
+    var key: String
+    var value: String
+    var worksheet: String
+}
+
+private struct DocumentFillView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var store: TenderStore
+    @State private var sourceURL: URL?
+    @State private var hasSecurityAccess = false
+    @State private var mappings: [FillMappingRow] = []
+    @State private var sourceSummary = ""
+    @State private var message: String?
+    @State private var isExporting = false
+
+    private var fileType: String { sourceURL?.pathExtension.lowercased() ?? "" }
+    private var availableKeys: [String] { Array(values.keys).sorted() }
+
+    private var values: [String: String] {
+        var result: [String: String] = [:]
+        if let profile = try? store.companyProfile() {
+            result.merge([
+                "company_name": profile.name,
+                "company_code": profile.companyCode,
+                "vat_code": profile.vatCode,
+                "company_address": profile.address,
+                "company_bank": profile.bankDetails,
+                "company_director": profile.director,
+                "company_contacts": profile.contacts,
+                "company_certificates": profile.certificates,
+                "company_insurance": profile.insurance,
+                "company_projects": profile.projects,
+                "company_qualifications": profile.qualifications
+            ]) { _, new in new }
+        }
+        if let tender = store.tenders.first(where: { $0.id == store.selectedTenderID }) {
+            result["tender_title"] = tender.title
+            result["tender_organization"] = tender.organization
+            result["tender_deadline"] = tender.dueDate ?? ""
+        }
+        for field in store.fields where field.status == .confirmed {
+            if let value = field.value { result[field.key] = value }
+        }
+        return result.filter { !$0.value.isEmpty }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Dokumento kopijos paruošimas").font(.title2.bold())
+            Text("Originalas nekeičiamas. Word pildomas tik {{žymekliais}}, Excel – tik jūsų nurodytais esamais langeliais, PDF – esamais teksto ir pasirinkimo AcroForm laukais. Formulių langeliai apsaugoti.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("Pasirinkti DOCX, XLSX arba PDF…") { chooseSource() }
+                    .disabled(isExporting)
+                if let sourceURL { Text(sourceURL.lastPathComponent).lineLimit(1) }
+            }
+            if !sourceSummary.isEmpty {
+                Text(sourceSummary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if fileType == "xlsx" {
+                HStack {
+                    Text("Kiekvienam įrašui nurodykite esamą langelį, lapo XML kelią ir duomenų lauką.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Pridėti susiejimą") {
+                        let firstKey = availableKeys.first ?? ""
+                        mappings.append(FillMappingRow(
+                            target: "",
+                            key: firstKey,
+                            value: values[firstKey] ?? "",
+                            worksheet: "xl/worksheets/sheet1.xml"
+                        ))
+                    }
+                }
+            }
+            if !mappings.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach($mappings) { $mapping in
+                            HStack(alignment: .top, spacing: 8) {
+                                if fileType == "xlsx" {
+                                    TextField("Langelis, pvz. B4", text: $mapping.target)
+                                        .frame(width: 135)
+                                    TextField("Lapo XML kelias", text: $mapping.worksheet)
+                                        .frame(width: 240)
+                                } else {
+                                    Text(mapping.target)
+                                        .font(.system(.body, design: .monospaced))
+                                        .frame(width: 180, alignment: .leading)
+                                        .lineLimit(1)
+                                }
+                                if fileType != "docx" {
+                                    Picker("Laukas", selection: $mapping.key) {
+                                        ForEach(availableKeys, id: \.self) { key in Text(key).tag(key) }
+                                    }
+                                    .frame(width: 190)
+                                    .onChange(of: mapping.key) { _, key in
+                                        mapping.value = values[key] ?? ""
+                                    }
+                                }
+                                TextField("Peržiūros reikšmė", text: $mapping.value)
+                                    .frame(minWidth: 150)
+                                if fileType == "xlsx" {
+                                    Button(role: .destructive) {
+                                        mappings.removeAll(where: { $0.id == mapping.id })
+                                    } label: { Image(systemName: "minus.circle") }
+                                        .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 300)
+                Divider()
+                Text("Peržiūra prieš eksportą").font(.headline)
+                ForEach(mappings) { mapping in
+                    Text("\(mapping.target)  ←  \(mapping.value.isEmpty ? "reikšmė nenurodyta" : mapping.value)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(mapping.value.isEmpty ? .orange : .primary)
+                        .lineLimit(1)
+                }
+            }
+            if let message {
+                Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                Spacer()
+                Button("Uždaryti") { dismiss() }
+                    .disabled(isExporting)
+                Button {
+                    exportCopy()
+                } label: {
+                    if isExporting { ProgressView().controlSize(.small) }
+                    else { Text("Sukurti kopiją…") }
+                }
+                .disabled(sourceURL == nil || mappings.isEmpty || isExporting
+                          || mappings.contains(where: { $0.target.isEmpty || $0.value.isEmpty }))
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 1000, height: 720)
+        .onDisappear {
+            if hasSecurityAccess, let sourceURL { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+    }
+
+    private func chooseSource() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [
+            .pdf,
+            UTType(filenameExtension: "docx") ?? .data,
+            UTType(filenameExtension: "xlsx") ?? .data
+        ]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if hasSecurityAccess { sourceURL?.stopAccessingSecurityScopedResource() }
+        hasSecurityAccess = url.startAccessingSecurityScopedResource()
+        sourceURL = url
+        mappings = []
+        sourceSummary = ""
+        message = nil
+        do {
+            switch url.pathExtension.lowercased() {
+            case "docx":
+                let placeholders = try DocumentFiller.wordPlaceholders(at: url)
+                mappings = placeholders.map { key in
+                    FillMappingRow(target: "{{\(key)}}", key: key, value: values[key] ?? "", worksheet: "")
+                }
+                sourceSummary = placeholders.isEmpty
+                    ? "DOCX faile nerasta {{žymeklių}}; pridėkite juos dokumento šablone."
+                    : "Rasta Word žymeklių: \(placeholders.count). Užpildomos tik reikšmės, kurių žymekliai yra tame pačiame teksto fragmente."
+            case "pdf":
+                let fields = try DocumentFiller.pdfFields(at: url)
+                mappings = fields.map { field in
+                    let key = matchingValueKey(for: field)
+                    return FillMappingRow(target: field, key: key, value: values[key] ?? "", worksheet: "")
+                }
+                sourceSummary = fields.isEmpty
+                    ? "PDF neturi pildomų tekstinių formos laukų (AcroForm). Neinteraktyvių PDF laukų pildymas nepalaikomas."
+                    : "Rasta PDF teksto laukų: \(fields.count). Patikrinkite ir, jei reikia, pakeiskite kiekvieno lauko susiejimą."
+            case "xlsx":
+                let pages = try DocumentProcessor.read(url)
+                sourceSummary = "Rasta darbalapių: \(pages.count). Naudokite tik esamus langelius; lapo kelias nurodomas xl/worksheets/sheetN.xml formatu."
+            default:
+                throw TenderError.invalidInput("Palaikomi tik DOCX, XLSX ir PDF šablonai.")
+            }
+        } catch { message = error.localizedDescription }
+    }
+
+    private func matchingValueKey(for field: String) -> String {
+        let normalized = field.lowercased().folding(options: .diacriticInsensitive, locale: .current)
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        if values[normalized] != nil { return normalized }
+        return availableKeys.first ?? ""
+    }
+
+    private func exportCopy() {
+        guard let sourceURL else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [
+            "docx": UTType(filenameExtension: "docx") ?? .data,
+            "xlsx": UTType(filenameExtension: "xlsx") ?? .data,
+            "pdf": .pdf
+        ].compactMap { $0.key == fileType ? $0.value : nil }
+        panel.nameFieldStringValue = "\(sourceURL.deletingPathExtension().lastPathComponent)_uzpildytas.\(fileType)"
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        let currentMappings = mappings
+        let currentFileType = fileType
+        isExporting = true
+        message = nil
+        Task {
+            do {
+                let filled = try await Task.detached(priority: .userInitiated) {
+                    switch currentFileType {
+                    case "docx":
+                        return try DocumentFiller.fillWord(
+                            source: sourceURL,
+                            destination: destination,
+                            values: Dictionary(uniqueKeysWithValues: currentMappings.map { ($0.target, $0.value) })
+                        )
+                    case "xlsx":
+                        return try DocumentFiller.fillExcel(
+                            source: sourceURL,
+                            destination: destination,
+                            mappings: currentMappings.map {
+                                ExcelCellMapping(worksheet: $0.worksheet, cell: $0.target, value: $0.value)
+                            }
+                        ).map(\.cell)
+                    case "pdf":
+                        return try DocumentFiller.fillPDF(
+                            source: sourceURL,
+                            destination: destination,
+                            values: Dictionary(uniqueKeysWithValues: currentMappings.map { ($0.target, $0.value) })
+                        )
+                    default:
+                        throw TenderError.invalidInput("Nepalaikomas dokumento formatas.")
+                    }
+                }.value
+                message = "Sukurta atskira kopija: \(destination.lastPathComponent). Užpildyta laukų: \(filled.count). Originalas nepakeistas."
+            } catch {
+                message = error.localizedDescription
+            }
+            isExporting = false
+        }
+    }
+}
+
 private struct PriceListsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: TenderStore
     @State private var supplier = ""
     @State private var csvText = ""
     @State private var headers: [String] = []
+    @State private var worksheets: [PriceListSheet] = []
+    @State private var selectedWorksheet = 0
+    @State private var isXLSX = false
+    @State private var suppliers: [SupplierRecord] = []
+    @State private var selectedSupplierName = ""
+    @State private var supplierContact = ""
+    @State private var supplierEmail = ""
+    @State private var supplierPhone = ""
+    @State private var supplierWebsite = ""
     @State private var separator = ";"
     @State private var code = -1
     @State private var name = -1
     @State private var specification = -1
     @State private var unit = -1
     @State private var price = -1
+    @State private var validUntil = -1
     @State private var items: [PriceItem] = []
     @State private var message: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Kainynai").font(.title2.bold())
-            Text("CSV kainos importuojamos eurais. Pasirinkite tikslius stulpelius; esami įrašai neištrinami.")
+            Text("CSV ir XLSX kainos importuojamos eurais. Susiekite stulpelius rankiniu būdu; esami įrašai neištrinami.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField("Tiekėjas", text: $supplier)
@@ -1052,6 +1412,14 @@ private struct PriceListsView: View {
                     Text("Tabuliacija").tag("\t")
                 }.frame(width: 230)
                 Button("Atverti CSV…") { chooseCSV() }
+                Button("Atverti XLSX…") { chooseXLSX() }
+            }
+            if isXLSX, !worksheets.isEmpty {
+                Picker("Darbalapis", selection: $selectedWorksheet) {
+                    ForEach(worksheets.indices, id: \.self) { index in
+                        Text(worksheets[index].name).tag(index)
+                    }
+                }
             }
             if !headers.isEmpty {
                 Grid(alignment: .leading) {
@@ -1060,8 +1428,29 @@ private struct PriceListsView: View {
                     columnPicker("Techninis aprašymas (nebūtina)", selection: $specification)
                     columnPicker("Vienetas", selection: $unit)
                     columnPicker("Kaina", selection: $price)
+                    columnPicker("Galiojimo data (nebūtina)", selection: $validUntil)
                 }
-                Button("Importuoti kainyną") { importCSV() }
+                Button("Importuoti kainyną") { importPrices() }
+            }
+            DisclosureGroup("Tiekėjų valdymas · \(suppliers.count)") {
+                HStack {
+                    Picker("Tiekėjas", selection: $selectedSupplierName) {
+                        Text("Naujas arba įrašykite pavadinimą").tag("")
+                        ForEach(suppliers) { item in Text(item.name).tag(item.name) }
+                    }
+                    TextField("Tiekėjo pavadinimas", text: $supplier)
+                }
+                Grid(alignment: .leading) {
+                    GridRow {
+                        TextField("Kontaktinis asmuo", text: $supplierContact)
+                        TextField("El. paštas", text: $supplierEmail)
+                    }
+                    GridRow {
+                        TextField("Telefonas", text: $supplierPhone)
+                        TextField("Svetainė", text: $supplierWebsite)
+                    }
+                }
+                Button("Išsaugoti tiekėjo profilį") { saveSupplier() }
             }
             if let message { Text(message).font(.caption).textSelection(.enabled) }
             Text("Išsaugoti įrašai: \(items.count)").font(.headline)
@@ -1078,10 +1467,17 @@ private struct PriceListsView: View {
         .frame(width: 720, height: 680)
         .onAppear { reload() }
         .onChange(of: separator) { _, _ in
+            guard !isXLSX else { return }
             csvText = ""
             headers = []
             message = "Pasikeitus skirtukui, CSV failą atverkite iš naujo."
         }
+        .onChange(of: selectedWorksheet) { _, index in
+            guard worksheets.indices.contains(index) else { return }
+            headers = worksheets[index].rows.first ?? []
+            resetColumnSelection()
+        }
+        .onChange(of: selectedSupplierName) { _, name in loadSupplier(name: name) }
     }
 
     private func columnPicker(_ label: String, selection: Binding<Int>) -> some View {
@@ -1108,30 +1504,104 @@ private struct PriceListsView: View {
             guard let first = rows.first, rows.count > 1 else {
                 throw TenderError.invalidInput("CSV turi turėti antraštę ir duomenis.")
             }
+            isXLSX = false
+            worksheets = []
             csvText = text; headers = first
-            code = -1; name = -1; specification = -1; unit = -1; price = -1
+            resetColumnSelection()
             message = "Pasirinkite stulpelius prieš importuodami."
         } catch { message = error.localizedDescription }
     }
 
-    private func importCSV() {
+    private func chooseXLSX() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "xlsx") ?? .data]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
         do {
-            let imported = try PriceListImport.csv(
-                csvText, separator: Character(separator), supplier: supplier,
-                columns: PriceListColumns(code: code < 0 ? nil : code, name: name,
-                                          specification: specification < 0 ? nil : specification,
-                                          unit: unit, price: price)
+            worksheets = try PriceListImport.sheets(in: url)
+            guard !worksheets.isEmpty else { throw TenderError.invalidInput("XLSX faile nerasta darbalapių.") }
+            isXLSX = true
+            selectedWorksheet = 0
+            headers = worksheets[0].rows.first ?? []
+            csvText = ""
+            resetColumnSelection()
+            message = headers.isEmpty
+                ? "Pasirinktame darbalapyje nėra skaitomų reikšmių."
+                : "Pasirinkite darbalapį ir tikslius kainyno stulpelius."
+        } catch { message = error.localizedDescription }
+    }
+
+    private func resetColumnSelection() {
+        code = -1; name = -1; specification = -1; unit = -1; price = -1; validUntil = -1
+    }
+
+    private func importPrices() {
+        do {
+            let columns = PriceListColumns(
+                code: code < 0 ? nil : code,
+                name: name,
+                specification: specification < 0 ? nil : specification,
+                unit: unit,
+                price: price,
+                validUntil: validUntil < 0 ? nil : validUntil
             )
+            try store.saveSupplier(SupplierRecord(
+                id: UUID().uuidString,
+                name: supplier,
+                contact: supplierContact,
+                email: supplierEmail,
+                phone: supplierPhone,
+                website: supplierWebsite
+            ))
+            let imported = isXLSX
+                ? try PriceListImport.xlsx(worksheets, worksheet: selectedWorksheet, supplier: supplier, columns: columns)
+                : try PriceListImport.csv(csvText, separator: Character(separator), supplier: supplier, columns: columns)
             try store.loadPriceList(imported)
-            headers = []; csvText = ""
+            headers = []; csvText = ""; worksheets = []; isXLSX = false
             reload()
+            selectedSupplierName = supplier
+            loadSupplier(name: supplier)
             message = "Importuota įrašų: \(imported.count)."
         } catch { message = error.localizedDescription }
     }
 
     private func reload() {
-        do { items = try store.priceItems() }
+        do {
+            items = try store.priceItems()
+            suppliers = try store.suppliers()
+        }
         catch { message = error.localizedDescription }
+    }
+
+    private func loadSupplier(name: String) {
+        guard !name.isEmpty else {
+            supplierContact = ""; supplierEmail = ""; supplierPhone = ""; supplierWebsite = ""
+            return
+        }
+        guard let item = suppliers.first(where: { $0.name == name }) else { return }
+        supplier = item.name
+        supplierContact = item.contact
+        supplierEmail = item.email
+        supplierPhone = item.phone
+        supplierWebsite = item.website
+    }
+
+    private func saveSupplier() {
+        do {
+            try store.saveSupplier(SupplierRecord(
+                id: suppliers.first(where: { $0.name == supplier })?.id ?? UUID().uuidString,
+                name: supplier,
+                contact: supplierContact,
+                email: supplierEmail,
+                phone: supplierPhone,
+                website: supplierWebsite
+            ))
+            reload()
+            selectedSupplierName = supplier
+            loadSupplier(name: supplier)
+            message = "Tiekėjo kontaktai išsaugoti."
+        } catch { message = error.localizedDescription }
     }
 }
 
@@ -1186,16 +1656,18 @@ private struct CompanyProfileView: View {
 private struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: TenderStore
+    @StateObject private var downloader = ModelDownloader()
     @State private var cliPath = ""
     @State private var modelPath = ""
     @State private var backupError: String?
     @State private var modelTestMessage: String?
     @State private var isTestingModel = false
+    @State private var isImportingModel = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Vietinis apdorojimas").font(.title2.bold())
-            Text("OCR naudoja vietinį Tesseract. AI reikalingas llama.cpp vykdomasis failas ir GGUF modelis. Programa pati nieko neatsisiunčia ir į tinklą nesijungia.")
+            Text("AI išvados generuojamos lokaliai su llama.cpp; modelio failą galite importuoti iš disko arba pasirinktinai atsisiųsti iš oficialios Qwen saugyklos. Modelio atsisiuntimas yra vienintelis šios kortelės veiksmas, kuriam reikia interneto.")
                 .foregroundStyle(.secondary)
             Text(TesseractOCR.isAvailable
                 ? "Lietuviškas ir angliškas OCR komponentas rastas."
@@ -1217,8 +1689,35 @@ private struct SettingsView: View {
             }
             HStack {
                 TextField("GGUF modelio kelias", text: $modelPath)
-                Button("Pasirinkti…") { chooseModel() }
+                Button("Importuoti GGUF…") { importModel() }
             }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Qwen3 modelio importavimo vedlys").font(.headline)
+                ForEach(LocalModelPreset.all) { preset in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(preset.name) · \(preset.sizeText)")
+                            Text(preset.memoryNote).font(.caption).foregroundStyle(.secondary)
+                            Link("Qwen · Apache 2.0", destination: preset.repositoryURL)
+                                .font(.caption)
+                        }
+                        Spacer()
+                        Button(downloader.isDownloading ? "Atsiunčiama…" : "Atsisiųsti") {
+                            downloadModel(preset)
+                        }
+                        .disabled(downloader.isDownloading)
+                    }
+                }
+                if downloader.isDownloading {
+                    ProgressView(value: downloader.progress)
+                    Text(isImportingModel
+                         ? "Kopijuojamas GGUF failas į vietinę saugyklą…"
+                         : "\(Int(downloader.progress * 100))% · išsaugoma vietoje, tikrinama SHA-256")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
             HStack {
                 Button {
                     testSelectedModel()
@@ -1236,7 +1735,7 @@ private struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Text("Metal GPU bandomas pirmiausia; jei jis neveikia, vykdomas CPU atsarginis bandymas. 16 GB Mac kompiuteriui rinkitės mažesnį, kiekybiškai suspaustą modelį. Konkretaus modelio kokybė šiame projekte dar neišmatuota.")
+            Text("Metal GPU bandomas pirmiausia; jei jis neveikia, vykdomas CPU atsarginis bandymas. Modelio testas atlieka tikrą lietuvišką ištraukimą ir tikrina, ar citata pažodžiui yra šaltinyje. 16 GB įrenginyje 4B variantas yra taupesnis; 8B gali naudoti didelę atminties dalį.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Divider()
@@ -1251,10 +1750,11 @@ private struct SettingsView: View {
             }
         }
         .padding(22)
-        .frame(width: 680)
+        .frame(width: 720)
         .onAppear {
             cliPath = (try? store.setting(key: "llama_cli_path")) ?? ""
-            modelPath = (try? store.setting(key: "gguf_model_path")) ?? ""
+            let configuredModel = (try? store.setting(key: "gguf_model_path")) ?? ""
+            modelPath = configuredModel.isEmpty ? (LocalModelClient.bundledModelPath ?? "") : configuredModel
         }
     }
 
@@ -1271,6 +1771,43 @@ private struct SettingsView: View {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = [UTType(filenameExtension: "gguf") ?? .data]
         if panel.runModal() == .OK, let url = panel.url { modelPath = url.path }
+    }
+
+    private func importModel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "gguf") ?? .data]
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        isImportingModel = true
+        Task {
+            let access = source.startAccessingSecurityScopedResource()
+            defer {
+                if access { source.stopAccessingSecurityScopedResource() }
+                isImportingModel = false
+            }
+            do {
+                let destination = try await downloader.importFile(source)
+                modelPath = destination.path
+                try store.saveSetting(key: "gguf_model_path", value: destination.path)
+                modelTestMessage = "Modelis nukopijuotas į vietinę programos saugyklą."
+            } catch {
+                modelTestMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func downloadModel(_ preset: LocalModelPreset) {
+        Task {
+            do {
+                let url = try await downloader.download(preset)
+                modelPath = url.path
+                try store.saveSetting(key: "gguf_model_path", value: url.path)
+                modelTestMessage = "\(preset.name) atsisiųstas ir patikrintas SHA-256."
+            } catch {
+                modelTestMessage = error.localizedDescription
+            }
+        }
     }
 
     private func save() {

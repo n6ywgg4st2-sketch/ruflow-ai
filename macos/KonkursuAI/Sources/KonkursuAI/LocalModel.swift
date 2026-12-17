@@ -22,10 +22,6 @@ private struct ModelChatResponse: Decodable {
     var citations: [ChatCitation]
 }
 
-private struct ModelHealthResponse: Decodable {
-    var status: String
-}
-
 struct MacHardwareProfile: Equatable {
     var architecture: String
     var processorCount: Int
@@ -55,6 +51,13 @@ struct LocalModelClient: Sendable {
     static var bundledExecutablePath: String? {
         guard let path = Bundle.module.resourceURL?.appendingPathComponent("AI/bin/llama-cli").path,
               FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        return path
+    }
+
+    static var bundledModelPath: String? {
+        guard let path = Bundle.module.resourceURL?
+            .appendingPathComponent("AI/models/Qwen3-4B-Q4_K_M.gguf").path,
+              FileManager.default.fileExists(atPath: path) else { return nil }
         return path
     }
 
@@ -188,17 +191,45 @@ struct LocalModelClient: Sendable {
     }
 
     func testModel() throws -> String {
-        let response: ModelHealthResponse = try runWithFallback(
-            prompt: """
-            Atsakyk tik šiuo JSON objektu: {"status":"VEIKIA"}.
-            """,
-            schema: #"{"type":"object","properties":{"status":{"type":"string","const":"VEIKIA"}},"required":["status"],"additionalProperties":false}"#,
-            outputTokens: 32
+        let marker = "KAI-AI-TEST-2026-07"
+        let page = SourcePage(
+            locationType: "test",
+            location: "Bandomasis puslapis",
+            text: "Pirkimo numeris: \(marker). Šis sintetinis dokumentas skirtas vietinio AI patikrai."
         )
-        guard response.status == "VEIKIA" else {
-            throw TenderError.invalidModel("Vietinis modelis grąžino netikėtą testavimo atsakymą.")
+        let document = DocumentRecord(
+            id: "local-model-test",
+            tenderID: "local-model-test",
+            filename: "sintetinis-testas.txt",
+            relativePath: "",
+            contentHash: "",
+            version: 1,
+            documentType: "txt",
+            status: .ready,
+            error: nil
+        )
+        let field = TenderField(
+            id: "test_number",
+            key: "test_number",
+            label: "Pirkimo numeris",
+            dataType: "Tekstas",
+            instruction: "Ištrauk pirkimo numerį ir pateik tikslią citatą.",
+            value: nil,
+            status: .missing,
+            source: nil,
+            candidates: []
+        )
+        let suggestions = try extractFields(document: document, pages: [page], fields: [field])
+        guard suggestions.contains(where: { suggestion in
+            suggestion.key == field.key && suggestion.candidates.contains(where: {
+                $0.value == marker && $0.location == page.location && page.text.contains($0.quote)
+            })
+        }) else {
+            throw TenderError.invalidModel(
+                "Vietinis modelis paleistas, bet sintetinės pirkimo numerio reikšmės neištraukė su patikrinama citata."
+            )
         }
-        return "Modelis sėkmingai sugeneravo patikrintą JSON atsakymą."
+        return "Vietinis modelis ištraukė sintetinį pirkimo numerį, grąžino JSON ir tikslią dokumento citatą."
     }
 
     private func runWithFallback<Response: Decodable>(
@@ -242,6 +273,8 @@ struct LocalModelClient: Sendable {
         process.arguments = [
             "-m", modelPath,
             "-p", prompt,
+            "-cnv",
+            "--jinja",
             "-n", String(outputTokens),
             "-c", String(contextTokens),
             "-ngl", String(gpuLayers),

@@ -72,19 +72,55 @@ jobs:
           set -o pipefail
           "$PACKAGE/scripts/prepare-component.sh" AI 2>&1 | tee BuildLogs/llama.log
 
+      - name: Įtraukti Qwen3-4B modelį pilnam build
+        if: ${{ inputs.variant == 'full' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODEL_DIR="$PACKAGE/Sources/KonkursuAI/Resources/AI/models"
+          mkdir -p "$MODEL_DIR"
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf?download=true" \
+            --output "$MODEL_DIR/Qwen3-4B-Q4_K_M.gguf"
+          echo "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5  $MODEL_DIR/Qwen3-4B-Q4_K_M.gguf" \
+            | shasum -a 256 --check -
+          curl --fail --location --retry 3 --silent --show-error \
+            "https://www.apache.org/licenses/LICENSE-2.0.txt" \
+            --output "$MODEL_DIR/LICENSE-Apache-2.0.txt"
+          echo "KONKURSUAI_TEST_GGUF=$GITHUB_WORKSPACE/$MODEL_DIR/Qwen3-4B-Q4_K_M.gguf" >> "$GITHUB_ENV"
+          echo "KONKURSUAI_REQUIRE_FULL_TESTS=1" >> "$GITHUB_ENV"
+
       - name: Paleisti XCTest ir SQLite testus
         shell: bash
         run: |
           set -o pipefail
-          swift test --package-path "$PACKAGE" --xunit-output "$GITHUB_WORKSPACE/TestResults/XCTest.xml" \
+          mkdir -p TestResults/Demo
+          KONKURSUAI_DEMO_OUTPUT_DIR="$GITHUB_WORKSPACE/TestResults/Demo" \
+            swift test --package-path "$PACKAGE" --xunit-output "$GITHUB_WORKSPACE/TestResults/XCTest.xml" \
             2>&1 | tee BuildLogs/tests.log
 
       - name: Patikrinti pilnos versijos parengtį
         if: ${{ inputs.variant == 'full' }}
         shell: bash
         run: |
-          echo "Pilna versija neparengta: neįgyvendinti kainynai, tiekėjai, dokumentų pildymas, įmonės atitiktis ir AI veiksmai." | tee BuildLogs/full-build.log
-          exit 1
+          set -euo pipefail
+          OCR="$PACKAGE/Sources/KonkursuAI/Resources/OCR"
+          AI="$PACKAGE/Sources/KonkursuAI/Resources/AI"
+          {
+            test -x "$OCR/bin/tesseract"
+            for language in lit eng osd; do
+              "$OCR/bin/tesseract" --tessdata-dir "$OCR/tessdata" --list-langs | grep -Fx "$language"
+            done
+            test -x "$AI/bin/llama-cli"
+            "$AI/bin/llama-cli" --version
+            "$AI/bin/llama-cli" --list-devices | tee BuildLogs/llama-devices.log
+            grep -Eiq 'metal' BuildLogs/llama-devices.log
+            test -s "$AI/models/Qwen3-4B-Q4_K_M.gguf"
+            test -s "$AI/models/LICENSE-Apache-2.0.txt"
+            echo "Visi privalomi komponentai, Metal įrenginys, modelio kontrolinė suma ir pilno režimo OCR/AI integraciniai testai patikrinti."
+            echo "Pilnas build naudoja Qwen3-4B; Qwen3-8B galima importuoti iš programos modelio vedlio."
+            echo "Modelis įtraukiamas į pilnos versijos programos išteklius."
+          } 2>&1 | tee BuildLogs/full-build.log
 
       - name: Sukurti bandomąją ARM64 programą
         shell: bash
@@ -94,26 +130,27 @@ jobs:
           lipo -verify_arch arm64 dist/KonkursuAI.app/Contents/MacOS/KonkursuAI
           ditto -c -k --sequesterRsrc --keepParent dist/KonkursuAI.app dist/KonkursuAI-arm64.zip
           {
-            echo "Bandomoji versija, ne pilna programa."
+            echo "Build variantas: $VARIANT."
             echo "Tesseract paruošimo rezultatas: ${{ steps.ocr.outcome }}"
             echo "llama.cpp paruošimo rezultatas: ${{ steps.llama.outcome }}"
-            echo "GGUF modelis neįtrauktas."
+            if [[ "$VARIANT" == "development" ]]; then echo "GGUF modelis neįtrauktas; jį galima importuoti vedlyje."; fi
+            if [[ "$VARIANT" == "full" ]]; then echo "Qwen3-4B GGUF ir Tesseract OCR lit+eng+osd įtraukti; parengties vartai praėjo."; fi
             echo "Pasirašyta tik lokaliu ad hoc parašu; Apple notarizavimo nėra."
           } | tee BuildLogs/variant.log
 
-      - name: Įkelti DMG
-        if: ${{ success() && inputs.variant != 'full' }}
+      - name: Įkelti DMG artefaktą
+        if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: KonkursuAI-arm64.dmg
+          name: KonkursuAI-arm64-${{ env.VARIANT }}.dmg
           path: dist/KonkursuAI-arm64.dmg
           if-no-files-found: error
 
-      - name: Įkelti ZIP
-        if: ${{ success() && inputs.variant != 'full' }}
+      - name: Įkelti ZIP artefaktą
+        if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
-          name: KonkursuAI-arm64.zip
+          name: KonkursuAI-arm64-${{ env.VARIANT }}.zip
           path: dist/KonkursuAI-arm64.zip
           if-no-files-found: error
 

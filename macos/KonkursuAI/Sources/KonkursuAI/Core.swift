@@ -179,6 +179,15 @@ struct PriceItem: Codable, Equatable, Identifiable {
     var version: Int
 }
 
+struct SupplierRecord: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var contact: String
+    var email: String
+    var phone: String
+    var website: String
+}
+
 struct PriceMatch: Equatable {
     var selected: PriceItem?
     var candidates: [PriceItem]
@@ -233,6 +242,7 @@ final class TenderStore: ObservableObject {
     @Published private(set) var documents: [DocumentRecord] = []
     @Published private(set) var materials: [TenderMaterial] = []
     @Published private(set) var requirements: [TenderRequirement] = []
+    @Published private(set) var priceCandidatesByMaterial: [String: [PriceItem]] = [:]
     @Published private(set) var selectedTenderID: String?
     @Published private(set) var selectedSource: Evidence?
     @Published private(set) var errorMessage: String?
@@ -899,6 +909,18 @@ final class TenderStore: ObservableObject {
         try execute("BEGIN IMMEDIATE;")
         do {
             for item in items {
+                guard !item.supplier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !item.unit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      item.unitPrice >= 0 else {
+                    throw TenderError.invalidInput("Kainyno įraše neteisingas tiekėjas, pavadinimas, vienetas arba kaina.")
+                }
+                try execute(
+                    """
+                    INSERT INTO suppliers(id,name) VALUES(\(literal(UUID().uuidString)),\(literal(item.supplier)))
+                    ON CONFLICT(name) DO NOTHING;
+                    """
+                )
                 try execute(
                     """
                     INSERT INTO price_items(id,supplier,code,name,specification,unit,currency,unit_price,valid_until,version)
@@ -913,6 +935,35 @@ final class TenderStore: ObservableObject {
             try? execute("ROLLBACK;")
             throw error
         }
+    }
+
+    func suppliers() throws -> [SupplierRecord] {
+        try query("SELECT id,name,contact,email,phone,website FROM suppliers ORDER BY name;")
+            .compactMap { row in
+                guard let id = row["id"], let name = row["name"] else { return nil }
+                return SupplierRecord(
+                    id: id,
+                    name: name,
+                    contact: row["contact"] ?? "",
+                    email: row["email"] ?? "",
+                    phone: row["phone"] ?? "",
+                    website: row["website"] ?? ""
+                )
+            }
+    }
+
+    func saveSupplier(_ supplier: SupplierRecord) throws {
+        let name = supplier.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw TenderError.invalidInput("Įrašykite tiekėjo pavadinimą.") }
+        try execute(
+            """
+            INSERT INTO suppliers(id,name,contact,email,phone,website)
+            VALUES(\(literal(supplier.id)),\(literal(name)),\(literal(supplier.contact)),
+                \(literal(supplier.email)),\(literal(supplier.phone)),\(literal(supplier.website)))
+            ON CONFLICT(name) DO UPDATE SET contact=excluded.contact,email=excluded.email,
+                phone=excluded.phone,website=excluded.website;
+            """
+        )
     }
 
     func priceItems() throws -> [PriceItem] {
@@ -974,6 +1025,14 @@ final class TenderStore: ObservableObject {
                 && Self.normalize($0.specification) == normalizedSpecification
         }
         return PriceMatch(selected: candidates.count == 1 ? candidates[0] : nil, candidates: candidates)
+    }
+
+    func setPriceCandidates(_ candidates: [PriceItem], materialID: String) {
+        priceCandidatesByMaterial[materialID] = candidates
+    }
+
+    func priceCandidates(for materialID: String) -> [PriceItem] {
+        priceCandidatesByMaterial[materialID] ?? []
     }
 
     func backup(to destination: URL) throws {
@@ -1182,6 +1241,10 @@ final class TenderStore: ObservableObject {
                 specification TEXT NOT NULL, unit TEXT NOT NULL, currency TEXT NOT NULL,
                 unit_price TEXT NOT NULL, valid_until TEXT, version INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS suppliers(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, contact TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS document_text(
                 document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
@@ -1214,6 +1277,9 @@ final class TenderStore: ObservableObject {
         }
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,\(literal(now())));"
+        )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(4,\(literal(now())));"
         )
     }
 

@@ -1,4 +1,7 @@
 import Foundation
+import CoreGraphics
+import CoreText
+import PDFKit
 import XCTest
 @testable import KonkursuAI
 
@@ -17,6 +20,23 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try PriceListImport.parseCSV("a;\"neužbaigta", separator: ";"))
     }
 
+    func testPriceListImportNormalizesValidityDateAndRejectsInvalidDate() throws {
+        let columns = PriceListColumns(code: 0, name: 1, unit: 2, price: 3, validUntil: 4)
+        let items = try PriceListImport.csv(
+            "Kodas;Pavadinimas;Vnt;Kaina;Galioja iki\nA1;Jungiklis;vnt;2,40;31.12.2026",
+            separator: ";",
+            supplier: "Tiekėjas",
+            columns: columns
+        )
+        XCTAssertEqual(items.first?.validUntil, "2026-12-31")
+        XCTAssertThrowsError(try PriceListImport.csv(
+            "Kodas;Pavadinimas;Vnt;Kaina;Galioja iki\nA1;Jungiklis;vnt;2,40;31.02.2026",
+            separator: ";",
+            supplier: "Tiekėjas",
+            columns: columns
+        ))
+    }
+
     func testImportedPricesRequireExactSpecificationAndDoNotSelectAmbiguousSupplier() throws {
         let (store, _, sourceFile, database) = try makeStore()
         defer {
@@ -28,6 +48,17 @@ final class TenderWorkflowTests: XCTestCase {
         let first = try PriceListImport.csv(csv, separator: ";", supplier: "Vienas", columns: columns)
         let second = try PriceListImport.csv(csv, separator: ";", supplier: "Kitas", columns: columns)
         try store.loadPriceList(first + second)
+        XCTAssertEqual(Set(try store.suppliers().map(\.name)), ["Vienas", "Kitas"])
+        let supplier = try XCTUnwrap(try store.suppliers().first(where: { $0.name == "Vienas" }))
+        try store.saveSupplier(SupplierRecord(
+            id: supplier.id,
+            name: supplier.name,
+            contact: "Jonas",
+            email: "jonas@example.test",
+            phone: "+37060000000",
+            website: "https://example.test"
+        ))
+        XCTAssertEqual(try store.suppliers().first(where: { $0.name == "Vienas" })?.contact, "Jonas")
         let exact = try store.exactPriceMatch(
             name: "Kabelis", specification: "3x2,5", unit: "m", currency: "EUR", date: "2026-01-01"
         )
@@ -69,6 +100,219 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertEqual(pages.count, 1)
         XCTAssertEqual(pages[0].location, "CSV įrašas 1")
         XCTAssertTrue(pages[0].text.contains("ABC-42"))
+    }
+
+    func testWordAutofillCreatesFormattedCopyAndPreservesOriginal() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("forma.docx")
+        let output = root.appendingPathComponent("forma_uzpildyta.docx")
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:rPr><w:b/></w:rPr><w:t>{{company_name}}</w:t></w:r></w:p></w:body></w:document>
+        """
+        try makeArchive(root: root.appendingPathComponent("word-template", isDirectory: true),
+                        destination: source, files: ["word/document.xml": xml])
+        XCTAssertEqual(try DocumentFiller.wordPlaceholders(at: source), ["company_name"])
+
+        let replaced = try DocumentFiller.fillWord(
+            source: source,
+            destination: output,
+            values: ["company_name": "Įmonė & partneriai"]
+        )
+
+        XCTAssertEqual(replaced, ["company_name"])
+        XCTAssertTrue(try archiveEntry(output, "word/document.xml").contains("Įmonė &amp; partneriai"))
+        XCTAssertTrue(try archiveEntry(output, "word/document.xml").contains("<w:b/>"))
+        XCTAssertTrue(try archiveEntry(source, "word/document.xml").contains("{{company_name}}"))
+        XCTAssertFalse(try archiveEntry(output, "word/document.xml").contains("{{company_name}}"))
+        try preserveDemoFile(source, as: "Word-proposal-template.docx")
+        try preserveDemoFile(output, as: "Word-proposal-filled.docx")
+    }
+
+    func testExcelAutofillPreservesFormulaOtherSheetsAndOriginal() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("forma.xlsx")
+        let output = root.appendingPathComponent("forma_uzpildyta.xlsx")
+        let sheet = """
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Įmonė</t></is></c><c r="B1" s="3"><f>A1*2</f><v>4</v></c><c r="C1" s="4"/></row></sheetData></worksheet>
+        """
+        let secondSheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><v>17</v></c></row></sheetData></worksheet>"
+        try makeArchive(
+            root: root.appendingPathComponent("xlsx-template", isDirectory: true),
+            destination: source,
+            files: [
+                "xl/worksheets/sheet1.xml": sheet,
+                "xl/worksheets/sheet2.xml": secondSheet
+            ]
+        )
+
+        let changed = try DocumentFiller.fillExcel(
+            source: source,
+            destination: output,
+            mappings: [ExcelCellMapping(
+                worksheet: "xl/worksheets/sheet1.xml",
+                cell: "C1",
+                value: "UAB & Co"
+            )]
+        )
+
+        XCTAssertEqual(changed.count, 1)
+        let filledSheet = try archiveEntry(output, "xl/worksheets/sheet1.xml")
+        XCTAssertTrue(filledSheet.contains("s=\"4\""))
+        XCTAssertTrue(filledSheet.contains("A1*2"))
+        XCTAssertTrue(filledSheet.contains("UAB &amp; Co"))
+        XCTAssertEqual(try archiveEntry(output, "xl/worksheets/sheet2.xml"), secondSheet)
+        XCTAssertEqual(try archiveEntry(source, "xl/worksheets/sheet1.xml"), sheet)
+        try preserveDemoFile(source, as: "Excel-proposal-template.xlsx")
+        try preserveDemoFile(output, as: "Excel-proposal-filled.xlsx")
+    }
+
+    func testExcelAutofillRefusesFormulaCellsAndDuplicateTargets() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("forma.xlsx")
+        let output = root.appendingPathComponent("forma_uzpildyta.xlsx")
+        let sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"
+        try makeArchive(
+            root: root.appendingPathComponent("xlsx-template", isDirectory: true),
+            destination: source,
+            files: ["xl/worksheets/sheet1.xml": sheet]
+        )
+
+        XCTAssertThrowsError(try DocumentFiller.fillExcel(
+            source: source,
+            destination: output,
+            mappings: [ExcelCellMapping(worksheet: "xl/worksheets/sheet1.xml", cell: "A1", value: "neperrašyti")]
+        ))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(try archiveEntry(source, "xl/worksheets/sheet1.xml"), sheet)
+        XCTAssertThrowsError(try DocumentFiller.fillExcel(
+            source: source,
+            destination: output,
+            mappings: [
+                ExcelCellMapping(worksheet: "xl/worksheets/sheet1.xml", cell: "B1", value: "1"),
+                ExcelCellMapping(worksheet: "xl/worksheets/sheet1.xml", cell: "B1", value: "2")
+            ]
+        ))
+    }
+
+    func testPDFAcroFormFillCreatesSeparateCopy() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("forma.pdf")
+        let output = root.appendingPathComponent("forma_uzpildyta.pdf")
+        let page = PDFPage()
+        page.setBounds(CGRect(x: 0, y: 0, width: 500, height: 700), for: .mediaBox)
+        let field = PDFAnnotation(
+            bounds: CGRect(x: 40, y: 640, width: 280, height: 28),
+            forType: .widget,
+            withProperties: nil
+        )
+        field.widgetFieldType = .text
+        field.fieldName = "company_name"
+        field.widgetStringValue = ""
+        page.addAnnotation(field)
+        let pdf = PDFDocument()
+        pdf.insert(page, at: 0)
+        XCTAssertTrue(pdf.write(to: source))
+        XCTAssertEqual(try DocumentFiller.pdfFields(at: source), ["company_name"])
+
+        XCTAssertEqual(
+            try DocumentFiller.fillPDF(source: source, destination: output, values: ["company_name": "UAB Pavyzdys"]),
+            ["company_name"]
+        )
+        let filled = try XCTUnwrap(PDFDocument(url: output)?.page(at: 0)?.annotations.first)
+        XCTAssertEqual(filled.widgetStringValue, "UAB Pavyzdys")
+        let original = try XCTUnwrap(PDFDocument(url: source)?.page(at: 0)?.annotations.first)
+        XCTAssertEqual(original.widgetStringValue, "")
+        try preserveDemoFile(source, as: "PDF-proposal-template.pdf")
+        try preserveDemoFile(output, as: "PDF-proposal-filled.pdf")
+    }
+
+    func testXLSXPriceListImportUsesSelectedColumnsAndSkipsFormulaCells() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("tiekejo.xlsx")
+        let sheet = """
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>Kodas</t></is></c><c r="B1" t="inlineStr"><is><t>Pavadinimas</t></is></c><c r="C1" t="inlineStr"><is><t>Aprašymas</t></is></c><c r="D1" t="inlineStr"><is><t>Vnt</t></is></c><c r="E1" t="inlineStr"><is><t>Kaina</t></is></c></row>
+        <row r="2"><c r="A2" t="inlineStr"><is><t>KB-01</t></is></c><c r="B2" t="inlineStr"><is><t>Kabelis</t></is></c><c r="C2" t="inlineStr"><is><t>3x2,5 mm²</t></is></c><c r="D2" t="inlineStr"><is><t>m</t></is></c><c r="E2"><v>1.50</v></c></row>
+        <row r="3"><c r="A3" t="inlineStr"><is><t>KB-02</t></is></c><c r="B3" t="inlineStr"><is><t>Formulės kaina</t></is></c><c r="C3" t="inlineStr"><is><t>kita</t></is></c><c r="D3" t="inlineStr"><is><t>m</t></is></c><c r="E3"><f>1+1</f><v>2</v></c></row>
+        </sheetData></worksheet>
+        """
+        try makeArchive(
+            root: root.appendingPathComponent("supplier-xlsx", isDirectory: true),
+            destination: source,
+            files: ["xl/worksheets/sheet1.xml": sheet]
+        )
+        let sheets = try PriceListImport.sheets(in: source)
+        let items = try PriceListImport.xlsx(
+            sheets,
+            worksheet: 0,
+            supplier: "Tiekėjas A",
+            columns: PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4)
+        )
+
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items[0].code, "KB-01")
+        XCTAssertEqual(items[0].name, "Kabelis")
+        XCTAssertEqual(items[0].unitPrice, Decimal(string: "1.5"))
+        try preserveDemoFile(source, as: "Supplier-price-list.xlsx")
+    }
+
+    func testBundledTesseractReadsSyntheticTextWhenAvailable() throws {
+        guard TesseractOCR.isAvailable else {
+            if ProcessInfo.processInfo.environment["KONKURSUAI_REQUIRE_FULL_TESTS"] == "1" {
+                XCTFail("Pilnam build trūksta supakuoto Tesseract ir lit/eng/osd duomenų.")
+            } else {
+                throw XCTSkip("Tesseract komponentas bandomajame build nėra privalomas.")
+            }
+            return
+        }
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 1400,
+            height: 220,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1400, height: 220))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 76, nil)
+        let text = NSAttributedString(
+            string: "KONKURSAS ABC42",
+            attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
+            ]
+        )
+        context.textPosition = CGPoint(x: 40, y: 75)
+        context.draw(CTLineCreateWithAttributedString(text))
+        let image = try XCTUnwrap(context.makeImage())
+
+        let pages = try TesseractOCR.recognize(image, location: "Sintetinis OCR puslapis")
+        XCTAssertTrue(pages.map(\.text).joined(separator: " ").uppercased().contains("KONKURSAS"))
+    }
+
+    func testConfiguredLocalQwenExtractsCitedSyntheticValue() throws {
+        guard let model = ProcessInfo.processInfo.environment["KONKURSUAI_TEST_GGUF"],
+              !model.isEmpty else {
+            if ProcessInfo.processInfo.environment["KONKURSUAI_REQUIRE_FULL_TESTS"] == "1" {
+                XCTFail("Pilnam build nenurodytas vietinio Qwen GGUF modelio testas.")
+            } else {
+                throw XCTSkip("Tikras GGUF inferencijos testas paleidžiamas pilname CI build.")
+            }
+            return
+        }
+        let executable = ProcessInfo.processInfo.environment["KONKURSUAI_TEST_LLAMA_CLI"]
+            ?? LocalModelClient.bundledExecutablePath
+        let client = LocalModelClient(executablePath: try XCTUnwrap(executable), modelPath: model)
+
+        XCTAssertTrue(try client.testModel().contains("tikslią dokumento citatą"))
     }
 
     func testUnverifiedQuoteCannotPopulateField() throws {
@@ -480,5 +724,50 @@ final class TenderWorkflowTests: XCTestCase {
         let store = try TenderStore(databaseURL: database)
         let tenderID = try store.createTender(title: "Testinis konkursas")
         return (store, tenderID, source, database)
+    }
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    private func makeArchive(root: URL, destination: URL, files: [String: String]) throws {
+        for (path, contents) in files {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try contents.write(to: file, atomically: true, encoding: .utf8)
+        }
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-q", "-r", destination.path, "."]
+        zip.currentDirectoryURL = root
+        try zip.run()
+        zip.waitUntilExit()
+        XCTAssertEqual(zip.terminationStatus, 0)
+    }
+
+    private func archiveEntry(_ archive: URL, _ entry: String) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = ["-p", archive.path, entry]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        return try XCTUnwrap(String(data: data, encoding: .utf8))
+    }
+
+    private func preserveDemoFile(_ source: URL, as name: String) throws {
+        guard let directory = ProcessInfo.processInfo.environment["KONKURSUAI_DEMO_OUTPUT_DIR"] else { return }
+        let outputDirectory = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: outputDirectory.appendingPathComponent(name))
     }
 }
