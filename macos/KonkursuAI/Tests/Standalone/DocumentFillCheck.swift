@@ -67,8 +67,11 @@ struct DocumentFillCheck {
         setenv("KONKURSUAI_DATA_DIR", file("Duomenu_baze").path, 1)
         let store = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
         let templateHash = try TemplateMappings.fingerprint(excel)
-        let templateMapping = ApprovedTemplateMapping(target: "G2", key: "company_code",
-                                                       worksheet: rows[0].worksheet, valueType: .text)
+        guard let templateSheet = try DocumentFiller.excelWorksheets(at: excel).first(where: { $0.name == "Tipai" }) else {
+            throw TenderError.unreadable("Nerastas bandomasis šablono darbalapis.")
+        }
+        let templateMapping = ApprovedTemplateMapping(target: "D16", key: "company_code",
+                                                       worksheet: templateSheet.path, valueType: .text)
         try TemplateMappings.save([templateMapping], fileType: "xlsx", fingerprint: templateHash,
                                   allowedKeys: ["company_code"], store: store)
         let reopenedMappingStore = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
@@ -106,7 +109,7 @@ struct DocumentFillCheck {
         _ = try DocumentFiller.fillExcel(source: excel, destination: restoredExcel, mappings: restored.map {
             ExcelCellMapping(worksheet: $0.worksheet, cell: $0.target, value: currentValue, valueType: $0.valueType)
         })
-        guard try DocumentFiller.excelTableRows(at: restoredExcel).first?.price == currentValue,
+        guard try DocumentProcessor.read(restoredExcel).contains(where: { $0.text.contains("D16: \(currentValue)") }),
               try Data(contentsOf: excel) == originalExcel else {
             throw TenderError.unreadable("Atkurtas susiejimas nepritaikė naujos reikšmės arba pakeitė šabloną.")
         }
