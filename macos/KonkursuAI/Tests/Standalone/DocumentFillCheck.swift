@@ -333,6 +333,12 @@ struct DocumentFillCheck {
         guard let differentSize = try woolCandidate(), differentSize.status == .mismatch, !differentSize.canSelect else {
             throw TenderError.unreadable("Neužblokuotas skirtingų matmenų atitikmuo.")
         }
+        wool.name = "Šiluminės izoliacijos plokštė 12 cm"
+        guard let aiMismatch = try PriceComparison.candidate(for: wool, name: "Mineralinė akmens vata 100 mm",
+            specification: "lambda 0.035", unit: "m²", suggestedByModel: true),
+            aiMismatch.status == .mismatch, !aiMismatch.canSelect else {
+            throw TenderError.unreadable("AI pasiūlymas neturi apeiti techninių matmenų patikros.")
+        }
         wool.name = "Akmens vatos plokštė 10 cm"
         wool.specification = "lambda 0.040"
         guard let differentProperty = try woolCandidate(), differentProperty.status == .mismatch, !differentProperty.canSelect else {

@@ -895,6 +895,9 @@ private struct MaterialEditorView: View {
     @State private var errorMessage: String?
     @State private var priceMatches: [PriceCandidate] = []
     @State private var displayedQuery: PriceLookupQuery?
+    @State private var searchingWithAI = false
+    @State private var aiSearchCompleted = 0
+    @State private var aiSearchTotal = 0
 
     private var currentPriceQuery: PriceLookupQuery {
         PriceLookupQuery(name: name, specification: specification, unit: unit, currency: currency)
@@ -937,7 +940,17 @@ private struct MaterialEditorView: View {
             Toggle("Patvirtinu šią pardavimo kainą užsakovo dokumentams", isOn: $confirmSellingPrice)
             Text("Pakeitus poziciją ar kainą ankstesnis patvirtinimas nebegalios. Savikaina automatiškai į dokumentus neįrašoma.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Ieškoti kainyno atitikmenų") { findPrices() }
+            HStack {
+                Button("Ieškoti kainyno atitikmenų") { findPrices() }
+                    .disabled(searchingWithAI)
+                Button("Ieškoti su vietiniu AI") { findAIPrices() }
+                    .disabled(searchingWithAI)
+                if searchingWithAI {
+                    ProgressView(value: Double(aiSearchCompleted), total: Double(max(aiSearchTotal, 1)))
+                        .frame(width: 100)
+                    Text("\(aiSearchCompleted)/\(aiSearchTotal)").font(.caption)
+                }
+            }
             if !priceMatches.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1034,12 +1047,7 @@ private struct MaterialEditorView: View {
             return
         }
         do {
-            let date = ISO8601DateFormatter().string(from: Date()).prefix(10)
-            let items = try store.priceItems().filter {
-                $0.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    == currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                    && ($0.validUntil.map { $0 >= String(date) } ?? true)
-            }
+            let items = try eligiblePriceItems(currency: currency)
             priceMatches = try items.compactMap {
                 try PriceComparison.candidate(for: $0, name: name, specification: specification, unit: unit)
             }
@@ -1048,6 +1056,64 @@ private struct MaterialEditorView: View {
             errorMessage = priceMatches.isEmpty
                 ? "Panašių atitikmenų nerasta. Kaina lieka neįvesta."
                 : "Paieška yra žodžių ir matmenų palyginimas, ne AI patvirtinimas. Prieš pasirinkdami patikrinkite visus parametrus."
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func eligiblePriceItems(currency: String) throws -> [PriceItem] {
+        let date = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+        return try store.priceItems().filter {
+            $0.currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                == currency.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                && ($0.validUntil.map { $0 >= date } ?? true)
+        }
+    }
+
+    private func findAIPrices() {
+        let query = currentPriceQuery
+        guard !query.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !query.unit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !query.currency.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            errorMessage = "AI paieškai įrašykite pavadinimą, matavimo vienetą ir valiutą."
+            return
+        }
+        do {
+            guard let client = try LocalModelClient.configured(store: store) else {
+                throw TenderError.modelUnavailable("AI paieškai nustatymuose pasirinkite vietinį modelį ir llama.cpp.")
+            }
+            let items = try eligiblePriceItems(currency: query.currency)
+            guard !items.isEmpty else { throw TenderError.invalidInput("Nėra galiojančių pasirinktos valiutos kainyno įrašų.") }
+            priceMatches = []
+            displayedQuery = nil
+            if let material { store.setPriceCandidates([], materialID: material.id) }
+            searchingWithAI = true
+            aiSearchCompleted = 0
+            aiSearchTotal = items.count
+            errorMessage = "Vietinis modelis analizuoja \(items.count) kainyno įrašus. Kainos nekeičiamos."
+            Task {
+                defer { searchingWithAI = false }
+                do {
+                    let suggested = try await Task.detached(priority: .userInitiated) {
+                        try client.suggestPriceCandidates(name: query.name, specification: query.specification,
+                                                          unit: query.unit, items: items) { completed, total in
+                            Task { @MainActor in
+                                aiSearchCompleted = completed
+                                aiSearchTotal = total
+                            }
+                        }
+                    }.value
+                    guard query == currentPriceQuery, try eligiblePriceItems(currency: query.currency) == items else {
+                        throw TenderError.invalidInput("Paieškos duomenys arba kainynas pasikeitė. Pakartokite AI paiešką.")
+                    }
+                    priceMatches = try suggested.compactMap {
+                        try PriceComparison.candidate(for: $0, name: query.name, specification: query.specification,
+                                                      unit: query.unit, suggestedByModel: true)
+                    }
+                    displayedQuery = query
+                    errorMessage = priceMatches.isEmpty
+                        ? "AI kandidatų nerado; tai neįrodo, kad tinkamų prekių nėra."
+                        : "AI kandidatų nepatvirtino. Patikrinkite visus techninius parametrus ir tiekėjo kainą."
+                } catch { errorMessage = error.localizedDescription }
+            }
         } catch { errorMessage = error.localizedDescription }
     }
 

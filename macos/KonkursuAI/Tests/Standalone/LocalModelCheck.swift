@@ -14,6 +14,20 @@ struct LocalModelCheck {
             }
             let client = LocalModelClient(executablePath: CommandLine.arguments[1], modelPath: CommandLine.arguments[2])
             print(try client.testModel())
+            let priceItem = PriceItem(id: "test-item", supplier: "Sintetinis tiekėjas", code: "W123",
+                                      name: "Akmens vatos plokštė 10 cm", specification: "lambda 0.035",
+                                      unit: "m2", currency: "EUR", unitPrice: 12, validUntil: nil, version: 1)
+            let suggestions = try client.suggestPriceCandidates(name: "Mineralinė akmens vata 100 mm",
+                                                                 specification: "lambda 0.035",
+                                                                 unit: "m2", items: [priceItem])
+            guard suggestions.map(\.id) == [priceItem.id],
+                  let verified = try PriceComparison.candidate(for: priceItem,
+                      name: "Mineralinė akmens vata 100 mm", specification: "lambda 0.035",
+                      unit: "m2", suggestedByModel: true),
+                  verified.status == .possible, verified.canSelect else {
+                throw TenderError.invalidModel("Vietinis modelis nepasiūlė patikrinamo sintetinio kainyno kandidato.")
+            }
+            print("Vietinis AI pasiūlė akmens vatos kainyno kandidatą; 100 mm ir 10 cm patikrinti atskirai.")
             if CommandLine.arguments.count == 4 {
                 let url = URL(fileURLWithPath: CommandLine.arguments[3])
                 let pages = try DocumentProcessor.read(url)

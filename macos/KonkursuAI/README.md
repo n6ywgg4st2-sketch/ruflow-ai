@@ -56,9 +56,15 @@ kainos galiojimo datą. Tiekėjų kontaktai saugomi atskiroje vietinėje SQLite
 lentelėje. Medžiagų kainos paieška pateikia ir panašius pavadinimus, palygina
 atpažintus matmenis mm, cm ir m bei kitus skaitinius parametrus. Neatitinkančių
 matmenų, skaičių ar kainos vienetų pasirinkimas blokuojamas, trūkstami duomenys
-pažymimi. Tai ribotas taisyklėmis grįstas, ne semantinis AI palyginimas:
-visą specifikaciją, gamintojo kodą ir galiojimą privalo patikrinti naudotojas;
-skirtingų kainos vienetų kainos automatiškai nekonvertuojamos.
+pažymimi. Pozicijos lange atskiras mygtukas leidžia vietiniam modeliui pasiūlyti
+galimus kainyno kandidatus pagal reikšmę. AI apdoroja įrašus grupėmis po dešimt,
+todėl didelių kainynų paieška gali ilgai trukti. AI nepatvirtina nei kainos,
+nei techninio atitikimo; jo pasiūlymai papildomai tikrinami taisyklėmis.
+Šie AI kandidatai laikini ir rodomi tik atvirame pozicijos lange.
+Visą specifikaciją, gamintojo kodą ir galiojimą privalo patikrinti naudotojas;
+skirtingų kainos vienetų kainos automatiškai nekonvertuojamos. Automatinė
+konkurso analizė ir tiekėjų palyginimo komanda tebenaudoja tik taisykles,
+ne modelio semantinę paiešką.
 
 Medžiagos savikaina saugoma atskirai nuo pardavimo kainos. Pozicijos redagavimo
 lange galima įvesti pardavimo kainą arba pasiūlyti ją iš medžiagos savikainos

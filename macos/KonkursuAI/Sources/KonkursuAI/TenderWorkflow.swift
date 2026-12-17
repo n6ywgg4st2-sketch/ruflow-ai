@@ -311,11 +311,6 @@ final class TenderWorkflow: ObservableObject {
     }
 
     private func configuredModelClient() throws -> LocalModelClient? {
-        let configuredPath = try store.setting(key: "llama_cli_path") ?? ""
-        let executable = configuredPath.isEmpty ? (LocalModelClient.bundledExecutablePath ?? "") : configuredPath
-        let configuredModel = try store.setting(key: "gguf_model_path") ?? ""
-        let model = configuredModel.isEmpty ? (LocalModelClient.bundledModelPath ?? "") : configuredModel
-        guard !executable.isEmpty, !model.isEmpty else { return nil }
-        return LocalModelClient(executablePath: executable, modelPath: model)
+        try LocalModelClient.configured(store: store)
     }
 }

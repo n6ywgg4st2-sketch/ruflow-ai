@@ -269,7 +269,8 @@ enum PriceComparison {
         }
     }
 
-    static func candidate(for item: PriceItem, name: String, specification: String, unit wantedUnit: String) throws -> PriceCandidate? {
+    static func candidate(for item: PriceItem, name: String, specification: String, unit wantedUnit: String,
+                          suggestedByModel: Bool = false) throws -> PriceCandidate? {
         let requestedName = normalized(name)
         guard !requestedName.isEmpty, !normalized(item.name).isEmpty else { return nil }
         let common = tokens(name).intersection(tokens(item.name))
@@ -277,7 +278,7 @@ enum PriceComparison {
         let code = normalized(item.code)
         let nameParts = normalized(name).split { !$0.isLetter && !$0.isNumber }.map(String.init)
         let sameCode = code.count >= 4 && nameParts.contains(code)
-        guard sameName || sameCode || common.count >= 2 else { return nil }
+        guard suggestedByModel || sameName || sameCode || common.count >= 2 else { return nil }
 
         guard !unit(wantedUnit).isEmpty, unit(wantedUnit) == unit(item.unit) else {
             return PriceCandidate(item: item, status: .mismatch,
@@ -305,7 +306,8 @@ enum PriceComparison {
             (requestedDimensions.isEmpty != candidateDimensions.isEmpty) ||
             (requestedNumbers.isEmpty != candidateNumbers.isEmpty) {
             return PriceCandidate(item: item, status: .missing,
-                                  reason: "Nepakanka techninių duomenų automatiniam palyginimui.",
+                                  reason: (suggestedByModel ? "Vietinio AI pasiūlymas; " : "")
+                                    + "nepakanka techninių duomenų automatiniam palyginimui.",
                                   canSelect: true)
         }
         if sameName && requestedSpec == itemSpec {
@@ -314,7 +316,9 @@ enum PriceComparison {
                                   canSelect: true)
         }
         return PriceCandidate(item: item, status: .possible,
-                              reason: "Panašūs pavadinimai ir palyginti atpažinti skaičiai. Būtina patikrinti visą specifikaciją.",
+                              reason: suggestedByModel
+                                ? "Vietinio AI pasiūlymas gali būti klaidingas. Būtina patikrinti visą specifikaciją."
+                                : "Panašūs pavadinimai ir palyginti atpažinti skaičiai. Būtina patikrinti visą specifikaciją.",
                               canSelect: true)
     }
 }
