@@ -15,6 +15,7 @@ ditto "$COMPONENT" "$APP/Resources/OCR"
 swiftc -parse-as-library -I "$PACKAGE/Sources/CSQLite" \
   "$PACKAGE/Sources/KonkursuAI/DocumentFiller.swift" \
   "$PACKAGE/Sources/KonkursuAI/Core.swift" \
+  "$PACKAGE/Sources/KonkursuAI/LocalTenderAgent.swift" \
   "$PACKAGE/Sources/KonkursuAI/Costing.swift" \
   "$PACKAGE/Sources/KonkursuAI/DocumentProcessor.swift" \
   "$PACKAGE/Sources/KonkursuAI/TesseractOCR.swift" \

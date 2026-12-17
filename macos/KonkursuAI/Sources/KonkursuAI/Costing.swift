@@ -30,7 +30,63 @@ struct CostEstimate: Equatable {
     var missingPriceItems: [String]
 }
 
+struct CustomerPriceTotal: Equatable {
+    var currency: String
+    var net: Decimal
+    var vat: Decimal?
+    var total: Decimal?
+}
+
 enum CostCalculator {
+    static func sellingPrice(unitCost: Decimal, markupPercent: Decimal, fractionDigits: Int = 2) throws -> Decimal {
+        guard unitCost >= 0, markupPercent >= 0, (0...6).contains(fractionDigits) else {
+            throw TenderError.invalidInput("Savikaina ir antkainis turi būti neneigiami; apvalinimas – nuo 0 iki 6 skaitmenų.")
+        }
+        return round(unitCost * (1 + markupPercent / 100), digits: fractionDigits)
+    }
+
+    static func proposeSellingPrices(_ materials: [TenderMaterial], markupPercent: Decimal) throws -> [TenderMaterial] {
+        guard markupPercent >= 0 else {
+            throw TenderError.invalidInput("Antkainis negali būti neigiamas.")
+        }
+        return try materials.compactMap { material in
+            guard material.status == .confirmed, !material.sellingPriceConfirmed, let cost = material.unitCost else {
+                return nil
+            }
+            var updated = material
+            updated.unitSellingPrice = try sellingPrice(unitCost: cost, markupPercent: markupPercent)
+            updated.sellingPriceConfirmed = false
+            return updated
+        }
+    }
+
+    static func confirmedCustomerTotal(_ materials: [TenderMaterial]) -> CustomerPriceTotal? {
+        guard !materials.isEmpty else { return nil }
+        var net = Decimal.zero
+        var vat = Decimal.zero
+        var hasAllVAT = true
+        var currency: String?
+        for material in materials {
+            guard material.status == .confirmed, material.sellingPriceConfirmed,
+                  let price = material.unitSellingPrice, price >= 0,
+                  let quantityText = material.quantity, let quantity = parseDecimal(quantityText), quantity > 0,
+                  let itemCurrency = material.currency?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !itemCurrency.isEmpty else { return nil }
+            if let currency, currency != itemCurrency { return nil }
+            currency = itemCurrency
+            let lineNet = round(price * quantity, digits: 2)
+            net += lineNet
+            if let rate = material.vatRate, (0...100).contains(rate) {
+                vat += round(lineNet * rate / 100, digits: 2)
+            } else {
+                hasAllVAT = false
+            }
+        }
+        guard let currency else { return nil }
+        return CustomerPriceTotal(currency: currency, net: net, vat: hasAllVAT ? vat : nil,
+                                  total: hasAllVAT ? net + vat : nil)
+    }
+
     static func parseDecimal(_ rawValue: String) -> Decimal? {
         let cleaned = rawValue
             .replacingOccurrences(of: "\u{00a0}", with: "")

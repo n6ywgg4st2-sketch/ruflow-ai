@@ -9,7 +9,7 @@ extension Bundle {
 @main
 @MainActor
 struct DocumentFillCheck {
-    static func main() throws {
+    static func main() async throws {
         guard CommandLine.arguments.count == 2 else {
             throw TenderError.invalidInput("Nurodykite testinių failų aplanką.")
         }
@@ -23,6 +23,14 @@ struct DocumentFillCheck {
         guard rows.count == 50, rows[0].position == "1", rows[0].priceCell == "G2",
               rows[49].name == "Medžiaga 50", rows.allSatisfy(\.priceCellExists) else {
             throw TenderError.invalidInput("Nepavyko atpažinti 50 lentelės pozicijų.")
+        }
+        for key in ["unit_cost", "tiekėjo_pavadinimas", "offer_total", "pasiūlymo_suma", "material_price", "markup"] {
+            guard !CustomerDocumentPolicy.canAutofillField(key: key, label: "") else {
+                throw TenderError.unreadable("Vidinis ar nepatikrintas kainos laukas pasiūlytas automatiniam pildymui: \(key)")
+            }
+        }
+        guard CustomerDocumentPolicy.canAutofillField(key: "company_code", label: "Įmonės kodas") else {
+            throw TenderError.unreadable("Užblokuotas nesusijęs įmonės rekvizitų laukas.")
         }
         let customExcel = file("darbalapiu_rysiai.xlsx")
         let customSheets = try DocumentFiller.excelWorksheets(at: customExcel)
@@ -58,6 +66,25 @@ struct DocumentFillCheck {
         print("GERAI: atpažinta 50 XLSX lentelės pozicijų")
         setenv("KONKURSUAI_DATA_DIR", file("Duomenu_baze").path, 1)
         let store = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
+        let pendingTender = try store.createTender(title: "Apdorojimo atkūrimo testas")
+        let pendingDocument = try store.importDocument(tenderID: pendingTender, sourceURL: excel)
+        let workflow = TenderWorkflow(store: store)
+        do {
+            _ = try await workflow.analyzeAndPrepare(tenderID: pendingTender)
+            throw TenderError.invalidInput("Analizė be modelio neturėjo pasisekti.")
+        } catch TenderError.modelUnavailable { }
+        guard try store.documentRecord(id: pendingDocument.id)?.status == .ready,
+              try !store.pages(for: pendingDocument.id).isEmpty,
+              workflow.preparationProgress?.stage == .failed else {
+            throw TenderError.unreadable("Nepaleistas apdorojimo laukiantis dokumentas arba neišsaugota klaidos būsena.")
+        }
+        let restoredWorkflow = TenderWorkflow(store: store)
+        try restoredWorkflow.restoreProgress(tenderID: pendingTender)
+        guard restoredWorkflow.preparationProgress?.stage == .failed,
+              restoredWorkflow.preparationProgress?.tenderID == pendingTender else {
+            throw TenderError.database("Nepavyko atkurti išsaugotos analizės būsenos.")
+        }
+        print("GERAI: laukęs dokumentas nuskaitytas, trūkstamo modelio klaida ir analizės eiga išsaugotos")
         let tenderID = try store.createTender(title: "Šaltinių patikros konkursas")
         let page1 = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris ABC-42. Kabelis 2 m. Laidas 2 m. Suma 12,5 EUR.")
         let page2 = SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris XYZ-99.")
@@ -131,16 +158,74 @@ struct DocumentFillCheck {
             FieldSuggestion(key: versionField.key, documentID: version1.id, pages: [page1],
                             candidates: [SuggestionCandidate(value: "ABC-42", location: page1.location, quote: "ABC-42")])
         ], tenderID: tenderID)
+        let lockedVersionField = try store.createField(label: "Patvirtintas versijos numeris", dataType: "Tekstas", instruction: "Nurodyk numerį.")
+        try store.saveSuggestions([
+            FieldSuggestion(key: lockedVersionField.key, documentID: version1.id, pages: [page1],
+                            candidates: [SuggestionCandidate(value: "ABC-42", location: page1.location, quote: "ABC-42")])
+        ], tenderID: tenderID)
+        guard let toConfirm = try store.fields(forTenderID: tenderID).first(where: { $0.key == lockedVersionField.key }),
+              let candidate = toConfirm.candidates.first else {
+            throw TenderError.unreadable("Nerastas pirminės versijos kandidatas.")
+        }
+        try store.acceptCandidate(toConfirm, candidate: candidate)
         try page2.text.write(to: versionFile, atomically: true, encoding: .utf8)
         let version2 = try store.importDocument(tenderID: tenderID, sourceURL: versionFile, pages: [page2], status: .ready)
         try store.saveSuggestions([
             FieldSuggestion(key: versionField.key, documentID: version2.id, pages: [page2],
+                            candidates: [SuggestionCandidate(value: "XYZ-99", location: page2.location, quote: "XYZ-99")]),
+            FieldSuggestion(key: lockedVersionField.key, documentID: version2.id, pages: [page2],
                             candidates: [SuggestionCandidate(value: "XYZ-99", location: page2.location, quote: "XYZ-99")])
         ], tenderID: tenderID)
         guard let updatedVersion = try store.fields(forTenderID: tenderID).first(where: { $0.key == versionField.key }),
-              updatedVersion.status == .suggested, updatedVersion.value == "XYZ-99" else {
-            throw TenderError.unreadable("Naujesnės to paties dokumento versijos reikšmė nebuvo atnaujinta.")
+              updatedVersion.status == .suggested, updatedVersion.value == "XYZ-99",
+              let preserved = try store.fields(forTenderID: tenderID).first(where: { $0.key == lockedVersionField.key }),
+              preserved.status == .confirmed, preserved.value == "ABC-42",
+              preserved.candidates.contains(where: { $0.value == "XYZ-99" }),
+              try store.fields(forTenderID: tenderID).first(where: { $0.key == amount.key })?.value == "12.50" else {
+            throw TenderError.unreadable("Nauja versija neteisingai atnaujinta arba pakeitė patvirtintus ir nepaveiktus duomenis.")
         }
+        let row = rows[0]
+        var saleItem = TenderMaterial(
+            id: UUID().uuidString, tenderID: tenderID, lot: nil, position: row.position,
+            name: row.name, specification: row.specification, quantity: row.quantity, unit: row.unit,
+            unitCost: 10, currency: "EUR", vatRate: 21, status: .confirmed, source: nil
+        )
+        try store.saveMaterials([saleItem], tenderID: tenderID)
+        guard CustomerPriceMappings.suggestions(rows: [row], materials: try store.materials(for: tenderID)).isEmpty else {
+            throw TenderError.unreadable("Savikaina pasiūlyta užsakovo dokumentui.")
+        }
+        saleItem.unitSellingPrice = 12
+        try store.saveMaterials([saleItem], tenderID: tenderID)
+        guard CustomerPriceMappings.suggestions(rows: [row], materials: try store.materials(for: tenderID)).isEmpty else {
+            throw TenderError.unreadable("Nepatvirtinta pardavimo kaina pasiūlyta užsakovo dokumentui.")
+        }
+        try store.saveMaterials([saleItem], tenderID: tenderID, confirmSellingPrices: true)
+        let reopenedStore = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
+        let savedSaleItem = try reopenedStore.materials(for: tenderID).first { $0.id == saleItem.id }
+        guard let savedSaleItem, savedSaleItem.sellingPriceConfirmed, savedSaleItem.unitSellingPrice == 12,
+              savedSaleItem.unitCost == 10 else {
+            throw TenderError.database("Patvirtinta pardavimo kaina arba savikaina neišsaugota atskirai.")
+        }
+        let sellingMappings = CustomerPriceMappings.suggestions(rows: [row], materials: [savedSaleItem])
+        guard sellingMappings.count == 1, sellingMappings[0].value == "12" else {
+            throw TenderError.unreadable("Dokumentui pasiūlyta ne patvirtinta pardavimo kaina.")
+        }
+        let customerExcel = file("Pardavimo_kaina_uzpildyta.xlsx")
+        _ = try DocumentFiller.fillExcel(source: excel, destination: customerExcel, mappings: sellingMappings)
+        guard try DocumentFiller.excelTableRows(at: customerExcel).first?.price == "12",
+              try Data(contentsOf: excel) == originalExcel else {
+            throw TenderError.unreadable("Pardavimo kaina neįrašyta į kopiją arba pakeistas originalas.")
+        }
+        var changed = savedSaleItem
+        changed.unitCost = 11
+        try store.saveMaterials([changed], tenderID: tenderID)
+        guard let invalidated = try store.materials(for: tenderID).first(where: { $0.id == saleItem.id }),
+              !invalidated.sellingPriceConfirmed,
+              CustomerPriceMappings.suggestions(rows: [row], materials: [invalidated]).isEmpty else {
+            throw TenderError.unreadable("Pasikeitus savikainai pardavimo kainos patvirtinimas nebuvo panaikintas.")
+        }
+        try store.deleteMaterial(saleItem.id)
+        print("GERAI: savikaina nenaudojama užsakovo Excel; tik patvirtinta pardavimo kaina įrašyta į kopiją")
         let material = MaterialCandidate(lot: nil, position: nil, name: "Kabelis", specification: "", quantity: "2",
                                          unit: "m", location: page1.location, quote: "Kabelis 2 m")
         try store.saveMaterialSuggestions([material, material], documentID: document1.id)
@@ -181,6 +266,7 @@ struct DocumentFillCheck {
         }
         try store.loadPriceList(items)
         var mappings: [ExcelCellMapping] = []
+        var saleMaterials: [TenderMaterial] = []
         var total = Decimal.zero
         var missing = 0
         for row in rows {
@@ -198,11 +284,88 @@ struct DocumentFillCheck {
             } else {
                 missing += 1
             }
+            saleMaterials.append(TenderMaterial(
+                id: UUID().uuidString, tenderID: tenderID, lot: nil, position: row.position,
+                name: row.name, specification: row.specification, quantity: row.quantity, unit: row.unit,
+                unitCost: match.selected?.unitPrice, currency: "EUR", vatRate: 21, status: .confirmed, source: nil,
+                unitSellingPrice: try match.selected.map {
+                    try CostCalculator.sellingPrice(unitCost: $0.unitPrice, markupPercent: 20)
+                }
+            ))
         }
         guard mappings.count == 45, missing == 5, total == Decimal(string: "31912.5") else {
             throw TenderError.invalidInput("Kainų rezultatas neteisingas: \(mappings.count), trūksta \(missing), suma \(total).")
         }
+        let proposedBatch = try CostCalculator.proposeSellingPrices(saleMaterials, markupPercent: 20)
+        guard proposedBatch.count == 45, proposedBatch.allSatisfy({ !$0.sellingPriceConfirmed }),
+              proposedBatch.allSatisfy({ proposed in
+                  saleMaterials.first(where: { $0.id == proposed.id })?.unitSellingPrice == proposed.unitSellingPrice
+              }) else {
+            throw TenderError.unreadable("Masinis antkainis neteisingai apskaičiuotas arba patvirtintas.")
+        }
+        var protected = saleMaterials[0]
+        protected.sellingPriceConfirmed = true
+        let withProtected = [protected] + Array(saleMaterials.dropFirst())
+        guard try CostCalculator.proposeSellingPrices(withProtected, markupPercent: 20).count == 44 else {
+            throw TenderError.unreadable("Masinis antkainis pakeitė patvirtintą kainą.")
+        }
         print("GERAI: importuotas XLSX kainynas; 45 tikslūs SQLite atitikmenys, 5 trūkstami, suma 31912,50 EUR")
+        try store.saveMaterials(saleMaterials, tenderID: tenderID)
+        try store.saveMaterials(saleMaterials.filter { $0.unitSellingPrice != nil }, tenderID: tenderID, confirmSellingPrices: true)
+        let partialSales = try store.materials(for: tenderID).filter { item in saleMaterials.contains { $0.id == item.id } }
+        guard CostCalculator.confirmedCustomerTotal(partialSales) == nil,
+              CustomerPriceMappings.suggestions(rows: rows, materials: partialSales).count == 45 else {
+            throw TenderError.unreadable("Nepilna suma arba nepatvirtintos kainos pateiktos kaip patvirtintos.")
+        }
+        let agent = LocalTenderAgent(store: store)
+        guard let missingAction = LocalTenderAgent.action(for: "Surask visas trūkstamas kainas."),
+              let compareAction = LocalTenderAgent.action(for: "Palygink visų tiekėjų pasiūlymus."),
+              LocalTenderAgent.action(for: "Ištrink visus duomenis") == nil,
+              !missingAction.requiresConfirmation, !compareAction.requiresConfirmation else {
+            throw TenderError.invalidInput("Agentas neteisingai atpažino leistinus veiksmus.")
+        }
+        let missingReport = try agent.run(missingAction, tenderID: tenderID)
+        let comparisonReport = try agent.run(compareAction, tenderID: tenderID)
+        let events = try store.agentActionHistory(tenderID: tenderID)
+        guard missingReport.contains("Medžiaga 50"), comparisonReport.contains("Sintetinis tiekėjas"),
+              Set(events.map(\.action)) == Set([missingAction.rawValue, compareAction.rawValue]),
+              events.allSatisfy({ $0.status == "completed" && $0.result != nil }),
+              try store.materials(for: tenderID).filter({ item in saleMaterials.contains { $0.id == item.id } }) == partialSales else {
+            throw TenderError.unreadable("Agentas nepateikė kainų duomenų, neišsaugojo žurnalo arba pakeitė pozicijas.")
+        }
+        print("GERAI: agentas pateikė trūkstamas kainas, palygino tiekėjus ir įrašė veiksmų žurnalą nekeisdamas pozicijų")
+        var missingSales = partialSales.filter { $0.unitSellingPrice == nil }
+        for index in missingSales.indices {
+            missingSales[index].unitCost = 100
+            missingSales[index].unitSellingPrice = try CostCalculator.sellingPrice(unitCost: 100, markupPercent: 20)
+        }
+        try store.saveMaterials(missingSales, tenderID: tenderID, confirmSellingPrices: true)
+        let completedSales = try store.materials(for: tenderID).filter { item in saleMaterials.contains { $0.id == item.id } }
+        guard completedSales.count == 50,
+              let customerTotal = CostCalculator.confirmedCustomerTotal(completedSales),
+              customerTotal.currency == "EUR",
+              customerTotal.net == Decimal(string: "67095.00"),
+              customerTotal.vat == Decimal(string: "14090.04"),
+              customerTotal.total == Decimal(string: "81185.04") else {
+            throw TenderError.unreadable("Nepavyko apskaičiuoti 50 patvirtintų pardavimo kainų.")
+        }
+        var noVAT = completedSales
+        noVAT[0].vatRate = nil
+        guard let withoutVAT = CostCalculator.confirmedCustomerTotal(noVAT),
+              withoutVAT.net == customerTotal.net, withoutVAT.vat == nil, withoutVAT.total == nil,
+              CostCalculator.confirmedCustomerTotal([]) == nil else {
+            throw TenderError.unreadable("Nežinomas PVM arba tuščias pozicijų sąrašas palaikytas galutine suma.")
+        }
+        let completeMappings = CustomerPriceMappings.suggestions(rows: rows, materials: completedSales)
+        guard completeMappings.count == 50 else {
+            throw TenderError.unreadable("Ne visos patvirtintos pardavimo kainos susietos su Excel.")
+        }
+        let completeExcel = file("Pardavimo_kainos_50.xlsx")
+        _ = try DocumentFiller.fillExcel(source: excel, destination: completeExcel, mappings: completeMappings)
+        guard try DocumentFiller.excelTableRows(at: completeExcel).filter({ !$0.price.isEmpty }).count == 50 else {
+            throw TenderError.unreadable("Į Excel kopiją įrašytos ne visos pardavimo kainos.")
+        }
+        print("GERAI: 45/50 patvirtintų kainų sumos nėra; papildžius 5 kainas, 50 pardavimo kainų įrašytos į kopiją; be PVM 67095,00, PVM 14090,04, su PVM 81185,04 EUR")
         mappings += [
             ExcelCellMapping(worksheet: "xl/worksheets/sheet2.xml", cell: "D12", value: "12,5", valueType: .decimal),
             ExcelCellMapping(worksheet: "xl/worksheets/sheet2.xml", cell: "D13", value: "7", valueType: .integer),
@@ -264,8 +427,12 @@ struct DocumentFillCheck {
         guard keys.contains("company_name"), keys.contains("offer_total") else {
             throw TenderError.invalidInput("Nerasti išskaidyti Word žymekliai: \(keys)")
         }
+        let netText = "\(NSDecimalNumber(decimal: customerTotal.net).stringValue) EUR be PVM"
+        _ = try DocumentFiller.fillWord(source: word, destination: file("Pardavimo_kainos_50.docx"), values: [
+            "company_name": savedCompany.name, "offer_total": netText
+        ])
         _ = try DocumentFiller.fillWord(source: word, destination: file("Pasiulymo_forma_uzpildyta.docx"), values: [
-            "company_name": savedCompany.name, "offer_total": "31912,50 EUR"
+            "company_name": savedCompany.name, "offer_total": "JUODRAŠTIS – suma nenurodyta, trūksta 5 kainų"
         ])
         let wordWithoutMarkers = file("Pasiulymo_forma_be_zymekliu.docx")
         let originalWordWithoutMarkers = try Data(contentsOf: wordWithoutMarkers)
@@ -341,7 +508,7 @@ struct DocumentFillCheck {
         annotation.widgetStringValue = ""
         page.addAnnotation(annotation)
         guard document.write(to: file("Konkursas.pdf")) else { throw TenderError.database("Nepavyko sukurti PDF.") }
-        let positioned = PDFPositionedText(page: 1, bounds: CGRect(x: 50, y: 600, width: 250, height: 25), value: "Pasiūlymo suma: 31912,50 EUR")
+        let positioned = PDFPositionedText(page: 1, bounds: CGRect(x: 50, y: 600, width: 250, height: 25), value: "JUODRAŠTIS – trūksta 5 kainų")
         let preview = try DocumentFiller.previewPDF(source: file("Konkursas.pdf"), values: ["company": "UAB Ąžuolas"], positioned: [positioned])
         guard preview.page(at: 0)?.annotations.contains(where: { $0.contents == positioned.value }) == true else {
             throw TenderError.database("PDF peržiūroje nėra pridėto teksto.")
@@ -354,6 +521,12 @@ struct DocumentFillCheck {
         guard PDFDocument(url: file("Konkursas_uzpildytas.pdf"))?.page(at: 0)?.annotations.contains(where: { $0.contents == positioned.value }) == true,
               PDFDocument(url: file("Konkursas.pdf"))?.page(at: 0)?.annotations.contains(where: { $0.contents == positioned.value }) == false else {
             throw TenderError.database("PDF teksto kopija arba originalas neatitinka lūkesčių.")
+        }
+        let fullPosition = PDFPositionedText(page: 1, bounds: CGRect(x: 50, y: 600, width: 250, height: 25), value: netText)
+        _ = try DocumentFiller.fillPDF(source: file("Konkursas.pdf"), destination: file("Pardavimo_kainos_50.pdf"),
+                                       values: ["company": savedCompany.name], positioned: [fullPosition])
+        guard PDFDocument(url: file("Pardavimo_kainos_50.pdf"))?.page(at: 0)?.annotations.contains(where: { $0.contents == netText }) == true else {
+            throw TenderError.database("Pakartotinai atidarytame PDF nerasta patvirtintų kainų sumos.")
         }
         let positionedOnly = try DocumentFiller.previewPDF(source: file("Konkursas.pdf"), values: [:], positioned: [positioned])
         guard let originalPDF = PDFDocument(url: file("Konkursas.pdf")),

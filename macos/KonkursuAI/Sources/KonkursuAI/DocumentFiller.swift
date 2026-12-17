@@ -41,6 +41,42 @@ struct ExcelTableRow: Identifiable {
     let total: String
 }
 
+enum CustomerPriceMappings {
+    static func suggestions(rows: [ExcelTableRow], materials: [TenderMaterial]) -> [ExcelCellMapping] {
+        func normalized(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines)
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
+        }
+        return rows.compactMap { row in
+            guard row.priceCellExists, row.price.isEmpty, !row.priceIsFormula,
+                  !row.specification.isEmpty, !row.unit.isEmpty, !row.quantity.isEmpty,
+                  let quantity = CostCalculator.parseDecimal(row.quantity) else { return nil }
+            let candidates = materials.filter { material in
+                material.status == .confirmed && material.sellingPriceConfirmed && material.unitSellingPrice != nil
+                    && normalized(material.position ?? "") == normalized(row.position)
+                    && normalized(material.name) == normalized(row.name)
+                    && normalized(material.specification) == normalized(row.specification)
+                    && normalized(material.unit ?? "") == normalized(row.unit)
+                    && material.quantity.flatMap(CostCalculator.parseDecimal) == quantity
+            }
+            guard candidates.count == 1, let price = candidates.first?.unitSellingPrice else { return nil }
+            return ExcelCellMapping(worksheet: row.worksheet, cell: row.priceCell,
+                                    value: NSDecimalNumber(decimal: price).stringValue, valueType: .currency)
+        }
+    }
+}
+
+enum CustomerDocumentPolicy {
+    static func canAutofillField(key: String, label: String) -> Bool {
+        let text = (key + " " + label).lowercased()
+            .folding(options: .diacriticInsensitive, locale: Locale(identifier: "lt_LT"))
+            .filter { $0.isLetter || $0.isNumber }
+        let restricted = ["savikain", "tiekej", "peln", "antkain", "kain", "suma", "verte",
+                          "cost", "supplier", "profit", "markup", "price", "total"]
+        return !restricted.contains { text.contains($0) }
+    }
+}
+
 struct ExcelWorksheet: Identifiable {
     var id: String { path }
     let path: String

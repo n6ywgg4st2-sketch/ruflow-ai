@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-enum PreparationStage: String, CaseIterable {
+enum PreparationStage: String, CaseIterable, Codable {
     case documents = "Dokumentų nuskaitymas"
     case analysis = "Konkurso laukų analizė"
     case materials = "Medžiagų ir reikalavimų ištraukimas"
@@ -12,7 +12,8 @@ enum PreparationStage: String, CaseIterable {
     case failed = "Nepavyko užbaigti"
 }
 
-struct PreparationProgress: Equatable {
+struct PreparationProgress: Equatable, Codable {
+    var tenderID: String
     var stage: PreparationStage
     var detail: String
     var fraction: Double
@@ -26,6 +27,7 @@ struct PreparationSummary {
     var missingPriceCount: Int
     var totalEstimate: Decimal?
     var isEstimateComplete: Bool
+    var estimateIssue: String?
 }
 
 @MainActor
@@ -65,18 +67,22 @@ final class TenderWorkflow: ObservableObject {
         isPreparing = true
         defer { isPreparing = false }
         do {
-            update(.documents, "Nuskaitomi įkelti dokumentai.", 0.05)
+            try update(.documents, "Nuskaitomi įkelti dokumentai.", 0.05, tenderID: tenderID)
             var documents = store.documents.filter { $0.tenderID == tenderID }
             guard !documents.isEmpty else {
                 throw TenderError.invalidInput("Pirmiausia įkelkite konkurso dokumentus.")
             }
             for document in documents where document.status == .processing {
+                if processingTasks[document.id] == nil { startProcessing(document.id) }
                 if let task = processingTasks[document.id] { await task.value }
             }
             documents = store.documents.filter { $0.tenderID == tenderID }
             let unreadable = documents.filter { $0.status == .unreadable }
             guard unreadable.isEmpty else {
                 throw TenderError.unreadable("Neperskaitytų dokumentų: \(unreadable.map(\.filename).joined(separator: ", ")).")
+            }
+            guard documents.allSatisfy({ $0.status == .ready }) else {
+                throw TenderError.unreadable("Ne visi dokumentai baigti apdoroti; analizė nepradėta.")
             }
             let readyDocuments = documents.filter { $0.status == .ready }
             guard !readyDocuments.isEmpty else {
@@ -91,14 +97,14 @@ final class TenderWorkflow: ObservableObject {
             let fields = try store.fields(forTenderID: tenderID)
             for (index, document) in readyDocuments.enumerated() {
                 let fraction = 0.12 + 0.45 * Double(index) / Double(readyDocuments.count)
-                update(.analysis, "Analizuojamas „\(document.filename)“ (\(index + 1)/\(readyDocuments.count)).", fraction)
+                try update(.analysis, "Analizuojamas „\(document.filename)“ (\(index + 1)/\(readyDocuments.count)).", fraction, tenderID: tenderID)
                 let pages = try store.pages(for: document.id)
                 let suggestions = try await Task.detached(priority: .userInitiated) {
                     try client.extractFields(document: document, pages: pages, fields: fields)
                 }.value
                 try store.saveSuggestions(suggestions, tenderID: tenderID)
 
-                update(.materials, "Ištraukiamos medžiagos ir reikalavimai iš „\(document.filename)“. ", fraction + 0.02)
+                try update(.materials, "Ištraukiamos medžiagos ir reikalavimai iš „\(document.filename)“. ", fraction + 0.02, tenderID: tenderID)
                 let materials = try await Task.detached(priority: .userInitiated) {
                     try client.extractMaterials(document: document, pages: pages)
                 }.value
@@ -109,7 +115,7 @@ final class TenderWorkflow: ObservableObject {
                 try store.saveRequirementSuggestions(requirements, documentID: document.id)
             }
 
-            update(.prices, "Ieškomi tik tikslūs pavadinimo, specifikacijos ir vieneto atitikmenys; kainos automatiškai nepatvirtinamos.", 0.68)
+            try update(.prices, "Ieškomi tik tikslūs pavadinimo, specifikacijos ir vieneto atitikmenys; kainos automatiškai nepatvirtinamos.", 0.68, tenderID: tenderID)
             let materials = try store.materials(for: tenderID)
             let date = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
             var exactPriceCandidateCount = 0
@@ -129,25 +135,40 @@ final class TenderWorkflow: ObservableObject {
                 exactPriceCandidateCount += match.candidates.count
             }
 
-            update(.estimate, "Sąmata skaičiuojama programos Decimal aritmetika.", 0.82)
-            let estimate = try makeEstimate(materials: materials)
+            try update(.estimate, "Sąmata skaičiuojama programos Decimal aritmetika.", 0.82, tenderID: tenderID)
+            let estimate: CostEstimate?
+            let estimateIssue: String?
+            do {
+                estimate = try makeEstimate(materials: materials)
+                estimateIssue = nil
+            } catch {
+                estimate = nil
+                estimateIssue = error.localizedDescription
+            }
             let requirements = try store.requirements(for: tenderID)
-            update(.forms, "Dokumentų formos parenkamos ir užpildomos tik atskirame peržiūros lange; originalai neliečiami.", 0.94)
+            try update(.forms, "Dokumentų formos parenkamos ir užpildomos tik atskirame peržiūros lange; originalai neliečiami.", 0.94, tenderID: tenderID)
             let summary = PreparationSummary(
                 documentCount: readyDocuments.count,
                 materialCount: materials.count,
                 requirementCount: requirements.count,
                 exactPriceCandidateCount: exactPriceCandidateCount,
-                missingPriceCount: estimate.missingPriceItems.count,
-                totalEstimate: estimate.total,
-                isEstimateComplete: estimate.total != nil
+                missingPriceCount: materials.filter { $0.unitCost == nil }.count,
+                totalEstimate: estimate?.total,
+                isEstimateComplete: estimate?.total != nil,
+                estimateIssue: estimateIssue
             )
-            let estimateText = estimate.total.map { "\(NSDecimalNumber(decimal: $0).stringValue) EUR" } ?? "neapskaičiuota – trūksta kainų"
-            update(.complete, "Dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount); tikslių kainų kandidatų: \(summary.exactPriceCandidateCount); be kainos: \(summary.missingPriceCount); sąmata: \(estimateText). Kainų kandidatus patvirtinkite rankiniu būdu.", 1)
+            let estimateText = estimate?.total.map { "\(NSDecimalNumber(decimal: $0).stringValue) EUR" }
+                ?? "neapskaičiuota – \(estimateIssue ?? "trūksta kainų")"
+            try update(.complete, "Dokumentų: \(summary.documentCount); medžiagų: \(summary.materialCount); reikalavimų: \(summary.requirementCount); tikslių kainų kandidatų: \(summary.exactPriceCandidateCount); be kainos: \(summary.missingPriceCount); vidinės sąmatos preliminari suma: \(estimateText). Tai nėra patvirtinta pasiūlymo kaina.", 1, tenderID: tenderID)
             return summary
         } catch {
-            update(.failed, error.localizedDescription, preparationProgress?.fraction ?? 0)
-            throw error
+            let original = error
+            do {
+                try update(.failed, original.localizedDescription, preparationProgress?.fraction ?? 0, tenderID: tenderID)
+            } catch {
+                throw TenderError.database("Analizė nepavyko: \(original.localizedDescription). Nepavyko išsaugoti būsenos: \(error.localizedDescription)")
+            }
+            throw original
         }
     }
 
@@ -201,8 +222,23 @@ final class TenderWorkflow: ObservableObject {
         }
     }
 
-    private func update(_ stage: PreparationStage, _ detail: String, _ fraction: Double) {
-        preparationProgress = PreparationProgress(stage: stage, detail: detail, fraction: fraction)
+    func restoreProgress(tenderID: String?) throws {
+        guard let tenderID, let json = try store.setting(key: "preparation_progress:\(tenderID)") else {
+            preparationProgress = nil
+            return
+        }
+        var saved = try JSONDecoder().decode(PreparationProgress.self, from: Data(json.utf8))
+        if !isPreparing && saved.stage != .complete && saved.stage != .failed {
+            saved.detail += " Paskutinė išsaugota būsena; paleiskite analizę iš naujo."
+        }
+        preparationProgress = saved
+    }
+
+    private func update(_ stage: PreparationStage, _ detail: String, _ fraction: Double, tenderID: String) throws {
+        let progress = PreparationProgress(tenderID: tenderID, stage: stage, detail: detail, fraction: fraction)
+        let data = try JSONEncoder().encode(progress)
+        try store.saveSetting(key: "preparation_progress:\(tenderID)", value: String(decoding: data, as: UTF8.self))
+        preparationProgress = progress
     }
 
     private func makeEstimate(materials: [TenderMaterial]) throws -> CostEstimate {

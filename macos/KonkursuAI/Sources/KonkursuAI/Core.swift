@@ -69,6 +69,8 @@ struct TenderMaterial: Codable, Equatable, Identifiable {
     var vatRate: Decimal?
     var status: ReviewStatus
     var source: Evidence?
+    var unitSellingPrice: Decimal? = nil
+    var sellingPriceConfirmed: Bool = false
 }
 
 struct MaterialCandidate: Codable, Equatable {
@@ -191,6 +193,16 @@ struct SupplierRecord: Codable, Equatable, Identifiable {
 struct PriceMatch: Equatable {
     var selected: PriceItem?
     var candidates: [PriceItem]
+}
+
+struct AgentActionEvent: Equatable {
+    var action: String
+    var status: String
+    var result: String?
+}
+
+private struct AgentActionResult: Codable {
+    var message: String
 }
 
 enum TenderError: LocalizedError {
@@ -403,7 +415,8 @@ final class TenderStore: ObservableObject {
     func materials(for tenderID: String) throws -> [TenderMaterial] {
         try query(
             """
-            SELECT id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json
+            SELECT id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json,
+                   unit_selling_price,selling_price_confirmed
             FROM materials WHERE tender_id=\(literal(tenderID)) ORDER BY lot,position,name;
             """
         ).compactMap { row in
@@ -424,15 +437,18 @@ final class TenderStore: ObservableObject {
                 currency: row["currency"],
                 vatRate: row["vat_rate"].flatMap(CostCalculator.parseDecimal),
                 status: ReviewStatus(rawValue: row["status"] ?? "missing") ?? .missing,
-                source: source
+                source: source,
+                unitSellingPrice: row["unit_selling_price"].flatMap(CostCalculator.parseDecimal),
+                sellingPriceConfirmed: row["selling_price_confirmed"] == "1"
             )
         }
     }
 
-    func saveMaterials(_ items: [TenderMaterial], tenderID: String? = nil) throws {
+    func saveMaterials(_ items: [TenderMaterial], tenderID: String? = nil, confirmSellingPrices: Bool = false) throws {
         guard let targetTenderID = tenderID ?? selectedTenderID else {
             throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
         }
+        let previousItems = try materials(for: targetTenderID)
         try execute("BEGIN IMMEDIATE;")
         do {
             for item in items {
@@ -445,24 +461,38 @@ final class TenderStore: ObservableObject {
                 guard item.tenderID == targetTenderID,
                       !item.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                       quantityIsValid,
-                      item.unitCost.map({ $0 >= 0 }) ?? true else {
+                      item.unitCost.map({ $0 >= 0 }) ?? true,
+                      item.unitSellingPrice.map({ $0 >= 0 }) ?? true,
+                      item.vatRate.map({ (0...100).contains($0) }) ?? true,
+                      !confirmSellingPrices || (item.unitSellingPrice != nil && item.status == .confirmed) else {
                     throw TenderError.invalidInput("Medžiagos eilutėje yra netinkamas konkursas, pavadinimas, kiekis arba kaina.")
                 }
+                let previous = previousItems.first { $0.id == item.id }
+                let unchanged = previous.map {
+                    $0.name == item.name && $0.position == item.position && $0.lot == item.lot
+                        && $0.specification == item.specification && $0.quantity == item.quantity
+                        && $0.unit == item.unit && $0.unitCost == item.unitCost && $0.currency == item.currency
+                        && $0.vatRate == item.vatRate && $0.unitSellingPrice == item.unitSellingPrice
+                } ?? false
+                let approved = item.unitSellingPrice != nil && item.status == .confirmed
+                    && (confirmSellingPrices || (unchanged && previous?.sellingPriceConfirmed == true && item.sellingPriceConfirmed))
                 let source = try item.source.map { try JSONEncoder().encode($0) }
                 try execute(
                     """
-                    INSERT INTO materials(id,tender_id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json)
+                    INSERT INTO materials(id,tender_id,lot,position,name,specification,quantity,unit,unit_price,currency,vat_rate,status,source_json,unit_selling_price,selling_price_confirmed)
                     VALUES(\(literal(item.id)),\(literal(item.tenderID)),\(nullableLiteral(item.lot)),
                     \(nullableLiteral(item.position)),\(literal(item.name)),\(literal(item.specification)),
                     \(nullableLiteral(item.quantity)),\(nullableLiteral(item.unit)),
                     \(item.unitCost.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
                     \(nullableLiteral(item.currency)),
                     \(item.vatRate.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),
-                    \(literal(item.status.rawValue)),\(literal(source.map { String(decoding: $0, as: UTF8.self) } ?? "{}")))
+                    \(literal(item.status.rawValue)),\(literal(source.map { String(decoding: $0, as: UTF8.self) } ?? "{}")),
+                    \(item.unitSellingPrice.map { literal(NSDecimalNumber(decimal: $0).stringValue) } ?? "NULL"),\(approved ? 1 : 0))
                     ON CONFLICT(id) DO UPDATE SET lot=excluded.lot,position=excluded.position,
                     name=excluded.name,specification=excluded.specification,quantity=excluded.quantity,
                     unit=excluded.unit,unit_price=excluded.unit_price,currency=excluded.currency,
-                    vat_rate=excluded.vat_rate,status=excluded.status,source_json=excluded.source_json;
+                    vat_rate=excluded.vat_rate,status=excluded.status,source_json=excluded.source_json,
+                    unit_selling_price=excluded.unit_selling_price,selling_price_confirmed=excluded.selling_price_confirmed;
                     """
                 )
             }
@@ -914,6 +944,47 @@ final class TenderStore: ObservableObject {
         try query("SELECT value FROM settings WHERE key=\(literal(key)) LIMIT 1;").first?["value"]
     }
 
+    func startAgentAction(action: String, tenderID: String) throws -> String {
+        guard LocalTenderAction(rawValue: action) != nil else {
+            throw TenderError.invalidInput("Veiksmas nėra registruotas.")
+        }
+        let id = UUID().uuidString
+        try execute("""
+            INSERT INTO agent_actions(id,tender_id,action,input_json,status,created_at)
+            VALUES(\(literal(id)),\(literal(tenderID)),\(literal(action)),'{}','running',\(literal(now())));
+            """)
+        return id
+    }
+
+    func finishAgentAction(id: String, status: String, result: String) throws {
+        guard ["completed", "failed"].contains(status) else {
+            throw TenderError.invalidInput("Neleistina veiksmo būsena.")
+        }
+        let json = try JSONEncoder().encode(AgentActionResult(message: result))
+        try execute("""
+            UPDATE agent_actions SET status=\(literal(status)),result_json=\(literal(String(decoding: json, as: UTF8.self)))
+            WHERE id=\(literal(id)) AND status='running';
+            """)
+        guard try query("SELECT changes() AS count;").first?["count"] == "1" else {
+            throw TenderError.database("Nerastas vykdomas agento veiksmas.")
+        }
+    }
+
+    func agentActionHistory(tenderID: String) throws -> [AgentActionEvent] {
+        try query("""
+            SELECT action,status,result_json FROM agent_actions
+            WHERE tender_id=\(literal(tenderID)) ORDER BY created_at,id;
+            """).map { row in
+                guard let action = row["action"], let status = row["status"] else {
+                    throw TenderError.database("Agento žurnale trūksta veiksmo arba būsenos.")
+                }
+                let result = try row["result_json"].map {
+                    try JSONDecoder().decode(AgentActionResult.self, from: Data($0.utf8)).message
+                }
+                return AgentActionEvent(action: action, status: status, result: result)
+            }
+    }
+
     func companyProfile() throws -> CompanyProfile {
         guard let value = try setting(key: "company_profile") else { return CompanyProfile() }
         do {
@@ -1269,6 +1340,11 @@ final class TenderStore: ObservableObject {
                 email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', website TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS agent_actions(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                action TEXT NOT NULL, input_json TEXT NOT NULL, status TEXT NOT NULL,
+                result_json TEXT, created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS document_text(
                 document_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
                 tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE, content TEXT NOT NULL
@@ -1288,6 +1364,13 @@ final class TenderStore: ObservableObject {
         if !columns.contains("auto_update") {
             try execute("ALTER TABLE fields ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;")
         }
+        let materialColumns = Set(try query("PRAGMA table_info(materials);").compactMap { $0["name"] })
+        if !materialColumns.contains("unit_selling_price") {
+            try execute("ALTER TABLE materials ADD COLUMN unit_selling_price TEXT;")
+        }
+        if !materialColumns.contains("selling_price_confirmed") {
+            try execute("ALTER TABLE materials ADD COLUMN selling_price_confirmed INTEGER NOT NULL DEFAULT 0;")
+        }
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,\(literal(now())));"
         )
@@ -1303,6 +1386,12 @@ final class TenderStore: ObservableObject {
         )
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(4,\(literal(now())));"
+        )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(5,\(literal(now())));"
+        )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(6,\(literal(now())));"
         )
     }
 

@@ -56,6 +56,34 @@ kainos galiojimo datą. Tiekėjų kontaktai saugomi atskiroje vietinėje SQLite
 lentelėje. Medžiagų kainos paieška lygina tikslų pavadinimą, techninį aprašymą,
 vienetą, valiutą ir galiojimą; pasirinkimą patvirtina naudotojas.
 
+Medžiagos savikaina saugoma atskirai nuo pardavimo kainos. Pozicijos redagavimo
+lange galima įvesti pardavimo kainą arba pasiūlyti ją iš medžiagos savikainos
+ir antkainio; į tokį pasiūlymą darbo, transporto ir kitos išlaidos neįtraukiamos.
+Pardavimo kainą dokumentams reikia atskirai patvirtinti. Pakeitus poziciją,
+savikainą, PVM ar pardavimo kainą patvirtinimas panaikinamas. Ankstesnėms
+duomenų bazėms jis nenustatomas automatiškai.
+Antkainį galima pasiūlyti kelioms nepatvirtintoms pozicijoms iš karto, o
+pardavimo kainas patvirtinti masiškai tik peržiūrėjus sąrašą. Jau patvirtintos
+kainos antkainio pasiūlymu neperrašomos.
+
+Patvirtintų pozicijų suma rodoma tik kai kiekviena pozicija turi patvirtintą
+pardavimo kainą, kiekį ir vienodą valiutą; suma su PVM papildomai reikalauja
+visų PVM tarifų. Tai dar nėra galutinio pasiūlymo patvirtinimas. Dabartinis
+formų pildymas kuria tik naudotojo peržiūrimus juodraščius: automatinės galutinio
+eksporto patikros ir slapto vidinio turinio aptikimo esamuose šablonuose nėra.
+Prieš dalydamasis naudotojas turi patikrinti visą dokumento turinį.
+Automatinis bendrųjų laukų siūlymas papildomai riboja savikainos, tiekėjų,
+pelno, antkainio ir kainų raktažodžius; tai nėra išsami turinio apsauga.
+
+Pokalbio komandos „Surask visas trūkstamas kainas“ ir „Palygink visų tiekėjų
+pasiūlymus“ vykdo tik registruotus vietinius skaitymo veiksmus. Antroji lygina
+tik tikslius kainyno atitikmenis, nepatvirtina kainų ir neatlieka semantinės
+paieškos. Kiekvieno veiksmo būsena ir rezultatas saugomi vietinėje SQLite
+lentelėje `agent_actions`. Komandos atpažįstamos pagal naudotojo įvestį, ne iš
+dokumentų teksto; kitų prašytų agento veiksmų registras dar nebaigtas.
+Analizės paskutinis etapas ir klaidos išsaugomi SQLite kiekvienam konkursui.
+Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
+
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria
 atskirą dokumento kopiją:
 
@@ -71,7 +99,7 @@ atskirą dokumento kopiją:
   turinio valdiklių ir kitokių pabrauktų vietų atpažinimo dar nėra.
 - XLSX: sąsaja atpažįsta vienoje eilutėje esančias vienareikšmes pozicijos,
   pavadinimo, aprašymo, vieneto, kiekio ir vieneto kainos antraštes, parodo
-  lentelę ir siūlo patvirtintas savikainas tik tiksliai sutapus visiems šiems
+  lentelę ir siūlo patvirtintas pardavimo kainas tik tiksliai sutapus visiems šiems
   duomenims. Darbalapių pavadinimai, tvarka ir XML failų vietos nustatomi
   pagal darbaknygės ryšius ir analizuojant XLSX, ir jį pildant; į darbaknygę
   neįtraukti XML failai nepildomi.

@@ -163,6 +163,10 @@ private struct TenderDashboard: View {
         .task {
             workflow.resumePendingDocuments()
         }
+        .task(id: store.selectedTenderID) {
+            do { try workflow.restoreProgress(tenderID: store.selectedTenderID) }
+            catch { store.setError(error) }
+        }
     }
 
     private var tenderSidebar: some View {
@@ -259,7 +263,7 @@ private struct TenderDashboard: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(workflow.isPreparing || store.documents.filter({ $0.tenderID == tender.id }).isEmpty)
-            if let progress = workflow.preparationProgress {
+            if let progress = workflow.preparationProgress, progress.tenderID == tender.id {
                 ProgressView(value: progress.fraction)
                 HStack {
                     Text(progress.stage.rawValue).font(.subheadline.weight(.medium))
@@ -490,6 +494,11 @@ private struct TenderDashboard: View {
         Task {
             defer { isAsking = false }
             do {
+                if let action = LocalTenderAgent.action(for: question) {
+                    let result = try LocalTenderAgent(store: store).run(action, tenderID: tenderID)
+                    chatAnswer = ChatAnswer(answer: result, citations: [])
+                    return
+                }
                 let normalized = question.lowercased()
                 let fillRequested = [
                     "užpildyk excel", "užpildyk word", "užpildyk pdf",
@@ -519,7 +528,7 @@ private struct TenderDashboard: View {
                     }
                 } else if let preparation {
                     chatAnswer = ChatAnswer(
-                        answer: "Analizė baigta: \(preparation.documentCount) dokumentų, \(preparation.materialCount) medžiagų, \(preparation.requirementCount) reikalavimų. Kainyno atitikmenų kandidatų: \(preparation.exactPriceCandidateCount); pozicijų be kainos: \(preparation.missingPriceCount). Sąmata \(preparation.isEstimateComplete ? "apskaičiuota: \(preparation.totalEstimate.map { NSDecimalNumber(decimal: $0).stringValue } ?? "") EUR" : "negalutinė – kainų trūksta"). Patvirtinkite kainas medžiagų lange.",
+                        answer: "Analizė baigta: \(preparation.documentCount) dokumentų, \(preparation.materialCount) medžiagų, \(preparation.requirementCount) reikalavimų. Kainyno atitikmenų kandidatų: \(preparation.exactPriceCandidateCount); pozicijų be savikainos: \(preparation.missingPriceCount). Vidinės sąmatos preliminari suma \(preparation.isEstimateComplete ? "apskaičiuota: \(preparation.totalEstimate.map { NSDecimalNumber(decimal: $0).stringValue } ?? "") EUR" : "neapskaičiuota – \(preparation.estimateIssue ?? "trūksta savikainų")"). Tai nėra patvirtinta pasiūlymo kaina.",
                         citations: []
                     )
                 } else {
@@ -579,6 +588,13 @@ private struct TenderDashboard: View {
     }
 }
 
+private struct PriceBatchPreview: Identifiable {
+    let id = UUID()
+    let before: [TenderMaterial]
+    let after: [TenderMaterial]
+    let confirmsPrices: Bool
+}
+
 private struct MaterialsSection: View {
     let tenderID: String
     @ObservedObject var store: TenderStore
@@ -591,6 +607,8 @@ private struct MaterialsSection: View {
     @State private var reserve = "0"
     @State private var markup = "0"
     @State private var vat = "21"
+    @State private var batchMarkup = "20"
+    @State private var batchPreview: PriceBatchPreview?
 
     private var calculation: Result<CostEstimate, Error> {
         do {
@@ -633,42 +651,34 @@ private struct MaterialsSection: View {
                     .font(.callout)
             }
             ForEach(store.materials) { item in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text((item.position.map { "\($0). " } ?? "") + item.name)
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                        Text(item.unitCost.map { "\(money($0)) \(item.currency ?? "EUR") / \(item.unit ?? "vnt.")" } ?? "Trūksta kainos")
-                            .foregroundStyle(item.unitCost == nil ? .orange : .secondary)
-                            .font(.caption)
-                        Button { editingMaterial = item; isEditingMaterial = true } label: {
-                            Image(systemName: "pencil")
-                        }
-                        .buttonStyle(.plain)
-                        Button { do { try store.deleteMaterial(item.id) } catch { store.setError(error) } } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Text([item.specification, item.quantity.map { "\($0) \(item.unit ?? "")" }]
-                        .compactMap { $0 }
-                        .filter { !$0.isEmpty }
-                        .joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let source = item.source {
-                        Button("\(source.filename) · \(source.location) · \(item.status.title)") {
-                            onSelectEvidence(source)
-                        }
-                        .buttonStyle(.plain)
-                        .font(.caption2)
-                    }
-                }
-                .padding(9)
-                .background(.background, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                materialRow(item)
             }
-            DisclosureGroup("Sąmatos parametrai") {
+            if !store.materials.isEmpty {
+                HStack {
+                    TextField("Antkainis %", text: $batchMarkup).frame(width: 100)
+                    Button("Peržiūrėti antkainį") { prepareMarkupBatch() }
+                    Button("Peržiūrėti kainų patvirtinimą") { prepareApprovalBatch() }
+                }
+                Text("Antkainis skaičiuojamas tik nuo medžiagos savikainos. Darbai ir kitos išlaidos neįtraukti.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let customerTotal = CostCalculator.confirmedCustomerTotal(store.materials) {
+                Text("Patvirtintų pozicijų suma be PVM: \(money(customerTotal.net)) \(customerTotal.currency)")
+                    .font(.subheadline)
+                if let total = customerTotal.total {
+                    Text("Su PVM: \(money(total)) \(customerTotal.currency)")
+                        .font(.caption)
+                } else {
+                    Text("Suma su PVM nežinoma: ne visoms pozicijoms nurodytas PVM.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                Text("Tai pozicijų suma, ne galutinio pasiūlymo patvirtinimas.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !store.materials.isEmpty {
+                Text("Patvirtintų pardavimo kainų suma nežinoma: patikrinkite visų pozicijų kainas, kiekius ir valiutą.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            DisclosureGroup("Vidinė sąmata (ne užsakovo pasiūlymas)") {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 7) {
                     costRow("Darbo sąnaudos", text: $labor)
                     costRow("Transportas", text: $transport)
@@ -685,9 +695,9 @@ private struct MaterialsSection: View {
                         estimateRow("Žinomos tiesioginės išlaidos", estimate.directCost)
                         estimateRow("Rezervas žinomoms išlaidoms", estimate.reserve)
                         estimateRow("Pelnas", estimate.profit)
-                        estimateRow("Pasiūlymo kaina be PVM", estimate.netPrice)
+                        estimateRow("Preliminari kaina be PVM", estimate.netPrice)
                         estimateRow("PVM", estimate.vat)
-                        estimateRow("Galutinė kaina", estimate.total, emphasized: true)
+                        estimateRow("Preliminari kaina su PVM", estimate.total, emphasized: true)
                     }
                     .padding(.top, 8)
                     if !estimate.missingPriceItems.isEmpty {
@@ -707,6 +717,9 @@ private struct MaterialsSection: View {
                 store: store,
                 material: editingMaterial
             )
+        }
+        .sheet(item: $batchPreview) { preview in
+            batchPriceSheet(preview)
         }
         .task(id: tenderID) { loadCostSettings() }
         .onChange(of: labor) { _, value in saveCostSetting("cost_labor", value: value) }
@@ -732,8 +745,106 @@ private struct MaterialsSection: View {
             Spacer()
             Text(amount.map { "\(money($0)) EUR" } ?? "Neskaičiuojama")
                 .fontWeight(emphasized ? .semibold : .regular)
+        }.font(.caption)
+    }
+
+    private func materialDescription(_ item: TenderMaterial) -> String {
+        var parts = [item.specification]
+        if let quantity = item.quantity { parts.append("\(quantity) \(item.unit ?? "")") }
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func materialRow(_ item: TenderMaterial) -> some View {
+        let name = (item.position.map { "\($0). " } ?? "") + item.name
+        let cost = item.unitCost.map { "Savikaina: \(money($0)) \(item.currency ?? "EUR")" } ?? "Trūksta savikainos"
+        let sale = item.unitSellingPrice.map { "Pardavimo kaina: \(money($0)) \(item.currency ?? "EUR")" }
+            ?? "Pardavimo kaina nenurodyta"
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(name).font(.subheadline.weight(.medium))
+                Spacer()
+                Text(cost).font(.caption)
+                Button { editingMaterial = item; isEditingMaterial = true } label: { Image(systemName: "pencil") }
+                    .buttonStyle(.plain)
+                Button { do { try store.deleteMaterial(item.id) } catch { store.setError(error) } } label: {
+                    Image(systemName: "trash")
+                }.buttonStyle(.plain)
+            }
+
+            Text(materialDescription(item)).font(.caption).foregroundStyle(.secondary)
+            Text("\(sale) · \(item.sellingPriceConfirmed ? "patvirtinta" : "nepatvirtinta")")
+                .font(.caption).foregroundStyle(item.sellingPriceConfirmed ? Color.secondary : Color.orange)
+            if let source = item.source {
+                Button("\(source.filename) · \(source.location) · \(item.status.title)") { onSelectEvidence(source) }
+                    .buttonStyle(.plain).font(.caption2)
+            }
         }
-        .font(.caption)
+        .padding(9)
+        .background(.background, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    private func prepareMarkupBatch() {
+        do {
+            guard let markup = CostCalculator.parseDecimal(batchMarkup) else {
+                throw TenderError.invalidInput("Įrašykite skaitinį antkainį.")
+            }
+            let proposed = try CostCalculator.proposeSellingPrices(store.materials, markupPercent: markup)
+            guard !proposed.isEmpty else {
+                throw TenderError.invalidInput("Nėra nepatvirtintų pozicijų su žinoma savikaina.")
+            }
+            let ids = Set(proposed.map(\.id))
+            batchPreview = PriceBatchPreview(before: store.materials.filter { ids.contains($0.id) },
+                                             after: proposed, confirmsPrices: false)
+        } catch { store.setError(error) }
+    }
+
+    private func prepareApprovalBatch() {
+        let items = store.materials.filter {
+            $0.status == .confirmed && !$0.sellingPriceConfirmed && $0.unitSellingPrice != nil
+        }
+        guard !items.isEmpty else {
+            store.setError(TenderError.invalidInput("Nėra pardavimo kainų, kurias galima patvirtinti."))
+            return
+        }
+        batchPreview = PriceBatchPreview(before: items, after: items, confirmsPrices: true)
+    }
+
+    private func batchPriceSheet(_ preview: PriceBatchPreview) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(preview.confirmsPrices ? "Pardavimo kainų patvirtinimo peržiūra" : "Antkainio peržiūra")
+                .font(.title2.bold())
+            Text(preview.confirmsPrices
+                 ? "Patvirtinsite tik žemiau pateiktas kainas. Trūkstamos kainos liks nežinomos."
+                 : "Bus pakeistos tik nepatvirtintos kainos. Apskaičiuoti pasiūlymai dar nebus patvirtinti.")
+                .font(.caption)
+            ScrollView {
+                ForEach(preview.after) { item in
+                    let oldPrice = preview.before.first(where: { $0.id == item.id })?.unitSellingPrice
+                    HStack {
+                        Text(item.name)
+                        Spacer()
+                        Text("Savikaina: \(item.unitCost.map(money) ?? "–")")
+                        Text("Buvo: \(oldPrice.map(money) ?? "–")")
+                        Text("Siūloma: \(item.unitSellingPrice.map(money) ?? "–") \(item.currency ?? "")")
+                    }.font(.caption)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Atšaukti") { batchPreview = nil }
+                Button(preview.confirmsPrices ? "Patvirtinti kainas" : "Pritaikyti pasiūlymus") {
+                    do {
+                        let current = try store.materials(for: tenderID)
+                        guard preview.before.allSatisfy({ old in current.first(where: { $0.id == old.id }) == old }) else {
+                            throw TenderError.invalidInput("Pozicijos pasikeitė. Atnaujinkite peržiūrą prieš patvirtindami.")
+                        }
+                        try store.saveMaterials(preview.after, tenderID: tenderID, confirmSellingPrices: preview.confirmsPrices)
+                        batchPreview = nil
+                    } catch { store.setError(error) }
+                }
+            }
+        }.padding(20).frame(width: 550, height: 420)
     }
 
     private func amount(_ text: String, field: String) throws -> Decimal {
@@ -775,6 +886,10 @@ private struct MaterialEditorView: View {
     @State private var quantity = ""
     @State private var unit = ""
     @State private var unitCost = ""
+    @State private var unitSellingPrice = ""
+    @State private var confirmSellingPrice = false
+    @State private var markupPercent = ""
+    @State private var vatRate = ""
     @State private var currency = "EUR"
     @State private var errorMessage: String?
     @State private var priceMatches: [PriceItem] = []
@@ -795,6 +910,27 @@ private struct MaterialEditorView: View {
                 TextField("Valiuta", text: $currency)
                     .frame(width: 75)
             }
+            TextField("Vieneto pardavimo kaina be PVM (tuščia – nežinoma)", text: $unitSellingPrice)
+            TextField("Pozicijos PVM % (tuščia – nežinoma)", text: $vatRate)
+            HStack {
+                TextField("Medžiagos savikainos antkainis (%)", text: $markupPercent)
+                Button("Apskaičiuoti pasiūlymą") {
+                    guard let cost = CostCalculator.parseDecimal(unitCost),
+                          let markup = CostCalculator.parseDecimal(markupPercent) else {
+                        errorMessage = "Įrašykite savikainą ir antkainį."
+                        return
+                    }
+                    do {
+                        let proposed = try CostCalculator.sellingPrice(unitCost: cost, markupPercent: markup)
+                        unitSellingPrice = NSDecimalNumber(decimal: proposed).stringValue
+                        confirmSellingPrice = false
+                        errorMessage = "Apskaičiuota tik iš medžiagos savikainos; darbai, transportas ir kitos išlaidos neįtraukti."
+                    } catch { errorMessage = error.localizedDescription }
+                }
+            }
+            Toggle("Patvirtinu šią pardavimo kainą užsakovo dokumentams", isOn: $confirmSellingPrice)
+            Text("Pakeitus poziciją ar kainą ankstesnis patvirtinimas nebegalios. Savikaina automatiškai į dokumentus neįrašoma.")
+                .font(.caption).foregroundStyle(.secondary)
             Button("Ieškoti tikslių kainyno atitikmenų") { findPrices() }
             if !priceMatches.isEmpty {
                 ScrollView {
@@ -831,21 +967,32 @@ private struct MaterialEditorView: View {
             quantity = material.quantity ?? ""
             unit = material.unit ?? ""
             unitCost = material.unitCost.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            unitSellingPrice = material.unitSellingPrice.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
+            vatRate = material.vatRate.map { NSDecimalNumber(decimal: $0).stringValue } ?? ""
             currency = material.currency ?? "EUR"
             priceMatches = store.priceCandidates(for: material.id)
         }
         .onChange(of: name) { _, value in
+            confirmSellingPrice = false
             if value != material?.name { clearPriceMatches() }
         }
         .onChange(of: specification) { _, value in
+            confirmSellingPrice = false
             if value != material?.specification { clearPriceMatches() }
         }
         .onChange(of: unit) { _, value in
+            confirmSellingPrice = false
             if value != material?.unit { clearPriceMatches() }
         }
         .onChange(of: currency) { _, value in
+            confirmSellingPrice = false
             if value != (material?.currency ?? "EUR") { clearPriceMatches() }
         }
+        .onChange(of: position) { _, _ in confirmSellingPrice = false }
+        .onChange(of: quantity) { _, _ in confirmSellingPrice = false }
+        .onChange(of: unitCost) { _, _ in confirmSellingPrice = false }
+        .onChange(of: unitSellingPrice) { _, _ in confirmSellingPrice = false }
+        .onChange(of: vatRate) { _, _ in confirmSellingPrice = false }
     }
 
     private func findPrices() {
@@ -885,6 +1032,28 @@ private struct MaterialEditorView: View {
             errorMessage = "Savikaina turi būti neneigiamas skaičius arba tuščia."
             return
         }
+        let parsedSellingPrice: Decimal?
+        if unitSellingPrice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parsedSellingPrice = nil
+        } else if let value = CostCalculator.parseDecimal(unitSellingPrice), value >= 0 {
+            parsedSellingPrice = value
+        } else {
+            errorMessage = "Pardavimo kaina turi būti neneigiamas skaičius arba tuščia."
+            return
+        }
+        guard !confirmSellingPrice || parsedSellingPrice != nil else {
+            errorMessage = "Patvirtinimui įrašykite pardavimo kainą."
+            return
+        }
+        let parsedVAT: Decimal?
+        if vatRate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parsedVAT = nil
+        } else if let value = CostCalculator.parseDecimal(vatRate), (0...100).contains(value) {
+            parsedVAT = value
+        } else {
+            errorMessage = "PVM turi būti nuo 0 iki 100 procentų arba tuščias."
+            return
+        }
         let source = material?.source ?? Evidence(
             kind: "manual",
             filename: "Naudotojo įrašas",
@@ -902,12 +1071,14 @@ private struct MaterialEditorView: View {
             unit: unit.isEmpty ? nil : unit,
             unitCost: parsedCost,
             currency: currency.isEmpty ? nil : currency,
-            vatRate: material?.vatRate,
+            vatRate: parsedVAT,
             status: .confirmed,
-            source: source
+            source: source,
+            unitSellingPrice: parsedSellingPrice,
+            sellingPriceConfirmed: material?.sellingPriceConfirmed ?? false
         )
         do {
-            try store.saveMaterials([item])
+            try store.saveMaterials([item], confirmSellingPrices: confirmSellingPrice)
             dismiss()
         } catch { errorMessage = error.localizedDescription }
     }
@@ -1206,25 +1377,9 @@ private struct DocumentFillView: View {
     private var fileType: String { sourceURL?.pathExtension.lowercased() ?? "" }
     private var availableKeys: [String] { Array(values.keys).sorted() }
     private var suggestedPrices: [FillMappingRow] {
-        func normalized(_ value: String) -> String {
-            value.trimmingCharacters(in: .whitespacesAndNewlines)
-                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
-        }
-        return excelRows.compactMap { row in
-            guard row.priceCellExists, row.price.isEmpty, !row.priceIsFormula,
-                  !row.specification.isEmpty, !row.unit.isEmpty, !row.quantity.isEmpty,
-                  let quantity = CostCalculator.parseDecimal(row.quantity) else { return nil }
-            let candidates = store.materials.filter { material in
-                material.status == .confirmed && material.unitCost != nil
-                    && normalized(material.position ?? "") == normalized(row.position)
-                    && normalized(material.name) == normalized(row.name)
-                    && normalized(material.specification) == normalized(row.specification)
-                    && normalized(material.unit ?? "") == normalized(row.unit)
-                    && material.quantity.flatMap(CostCalculator.parseDecimal) == quantity
-            }
-            guard candidates.count == 1, let cost = candidates.first?.unitCost else { return nil }
-            return FillMappingRow(target: row.priceCell, key: "", value: NSDecimalNumber(decimal: cost).stringValue,
-                                  worksheet: row.worksheet, valueType: .currency)
+        CustomerPriceMappings.suggestions(rows: excelRows, materials: store.materials).map { mapping in
+            FillMappingRow(target: mapping.cell, key: "", value: mapping.value,
+                           worksheet: mapping.worksheet, valueType: mapping.valueType)
         }
     }
 
@@ -1250,7 +1405,8 @@ private struct DocumentFillView: View {
             result["tender_organization"] = tender.organization
             result["tender_deadline"] = tender.dueDate ?? ""
         }
-        for field in store.fields where field.status == .confirmed {
+        for field in store.fields where field.status == .confirmed
+            && CustomerDocumentPolicy.canAutofillField(key: field.key, label: field.label) {
             if let value = field.value { result[field.key] = value }
         }
         return result.filter { !$0.value.isEmpty }
@@ -1261,6 +1417,8 @@ private struct DocumentFillView: View {
             Text("Dokumento kopijos paruošimas").font(.title2.bold())
             Text("Originalas nekeičiamas. Word pildomas žymekliais, atpažintais laukais ar teksto valdikliais, Excel – esamais langeliais, PDF – formos laukais arba ranka nurodytose vietose.")
                 .font(.caption).foregroundStyle(.secondary)
+            Text("Kopija yra juodraštis. Galutinio pasiūlymo tikrinimas ir eksportas dar neįgyvendinti; prieš dalydamiesi patikrinkite visą dokumento turinį.")
+                .font(.caption).foregroundStyle(.orange)
             HStack {
                 Button("Pasirinkti DOCX, XLSX arba PDF…") { chooseSource() }
                     .disabled(isExporting || isScanningPDF)
@@ -1272,7 +1430,7 @@ private struct DocumentFillView: View {
             if fileType == "xlsx" {
                 if !excelRows.isEmpty {
                     HStack {
-                        Text("Atpažintos pozicijos: \(excelRows.count). Siūlomos tik patvirtintos savikainos, kurių pozicija, pavadinimas, parametrai, vienetas ir kiekis tiksliai sutampa.")
+                        Text("Atpažintos pozicijos: \(excelRows.count). Siūlomos tik atskirai patvirtintos pardavimo kainos, kurių pozicija, pavadinimas, parametrai, vienetas ir kiekis tiksliai sutampa.")
                             .font(.caption)
                         Spacer()
                         Button("Pridėti visus patikimus susiejimus (\(suggestedPrices.count))") {
@@ -1344,7 +1502,7 @@ private struct DocumentFillView: View {
                                 }
                                 if fileType != "docx" || mapping.target.hasPrefix("table:") || mapping.target.hasPrefix("content:") || mapping.target.hasPrefix("underline:") {
                                     Picker("Laukas", selection: $mapping.key) {
-                                        if mapping.key.isEmpty { Text("Patvirtinta savikaina").tag("") }
+                                        if mapping.key.isEmpty { Text("Rankiniu būdu / patvirtinta kaina").tag("") }
                                         if !mapping.key.isEmpty && !availableKeys.contains(mapping.key) {
                                             Text(mapping.key).tag(mapping.key)
                                         }
@@ -1470,7 +1628,7 @@ private struct DocumentFillView: View {
                     exportCopy()
                 } label: {
                     if isExporting { ProgressView().controlSize(.small) }
-                    else { Text("Sukurti kopiją…") }
+                    else { Text("Sukurti juodraščio kopiją…") }
                 }
                 .disabled(sourceURL == nil || (mappings.isEmpty && pdfPositions.isEmpty) || isExporting || isScanningPDF
                           || mappings.contains(where: { $0.target.isEmpty || $0.value.isEmpty })
@@ -1568,7 +1726,7 @@ private struct DocumentFillView: View {
             .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "_", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
         if values[normalized] != nil { return normalized }
-        return availableKeys.first ?? ""
+        return ""
     }
 
     private func exportCopy() {
@@ -1579,7 +1737,7 @@ private struct DocumentFillView: View {
             "xlsx": UTType(filenameExtension: "xlsx") ?? .data,
             "pdf": .pdf
         ].compactMap { $0.key == fileType ? $0.value : nil }
-        panel.nameFieldStringValue = "\(sourceURL.deletingPathExtension().lastPathComponent)_uzpildytas.\(fileType)"
+        panel.nameFieldStringValue = "\(sourceURL.deletingPathExtension().lastPathComponent)_juodrastis.\(fileType)"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         let currentMappings = mappings
         let currentWordFields = wordTableFields

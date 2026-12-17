@@ -3,6 +3,7 @@
 import sys
 import stat
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 from xml.etree import ElementTree
@@ -234,7 +235,12 @@ elif sys.argv[1] == "verify":
     assert filled.calculation.fullCalcOnLoad and filled.calculation.forceFullCalc
     word = Document(root / "Pasiulymo_forma_uzpildyta.docx")
     assert "UAB Ąžuolas & partneriai" in "\n".join(p.text for p in word.paragraphs)
-    assert word.tables[0].cell(0, 1).text == "31912,50 EUR"
+    assert word.tables[0].cell(0, 1).text == "JUODRAŠTIS – suma nenurodyta, trūksta 5 kainų"
+    sale = load_workbook(root / "Pardavimo_kainos_50.xlsx")["Žiniaraštis"]
+    sale_total = sum(Decimal(str(sale[f"E{row}"].value)) * Decimal(str(sale[f"G{row}"].value))
+                     for row in range(2, 52))
+    assert sale_total == Decimal("67095.00")
+    assert Document(root / "Pardavimo_kainos_50.docx").tables[0].cell(0, 1).text == "67095 EUR be PVM"
     assert "{{company_name}}" in "\n".join(p.text for p in Document(root / "Pasiulymo_forma.docx").paragraphs)
     filled_plain = Document(root / "Pasiulymo_forma_be_zymekliu_uzpildyta.docx")
     assert filled_plain.tables[0].cell(0, 1).text == "UAB Ąžuolas & partneriai"

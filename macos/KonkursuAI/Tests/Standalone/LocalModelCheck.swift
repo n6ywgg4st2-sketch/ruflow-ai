@@ -7,7 +7,7 @@ extension Bundle {
 @main
 @MainActor
 struct LocalModelCheck {
-    static func main() {
+    static func main() async {
         do {
             guard (3...4).contains(CommandLine.arguments.count) else {
                 throw TenderError.invalidInput("Nurodykite llama-cli, GGUF modelio ir pasirinktinai testinio PDF kelius.")
@@ -60,6 +60,24 @@ struct LocalModelCheck {
                     throw TenderError.invalidModel("Nepavyko ištraukti kabelio kiekio ir vieneto su patikrinta citata. Pasiūlyta: \(candidates); išsaugota: \(savedMaterials)")
                 }
                 print("Iš sintetinio dokumento ištrauktas kabelis, kiekis ir vienetas išsaugoti su citata.")
+                if ProcessInfo.processInfo.environment["KONKURSUAI_TEST_PREPARATION"] == "1" {
+                    try store.saveSetting(key: "llama_cli_path", value: CommandLine.arguments[1])
+                    try store.saveSetting(key: "gguf_model_path", value: CommandLine.arguments[2])
+                    let incomplete = TenderMaterial(
+                        id: UUID().uuidString, tenderID: tenderID, lot: nil, position: nil,
+                        name: "Sintetinė pozicija be kiekio", specification: "", quantity: nil, unit: nil,
+                        unitCost: nil, currency: nil, vatRate: nil, status: .suggested, source: nil
+                    )
+                    try store.saveMaterials([incomplete], tenderID: tenderID)
+                    let workflow = TenderWorkflow(store: store)
+                    let preparation = try await workflow.analyzeAndPrepare(tenderID: tenderID)
+                    guard preparation.documentCount == 2, !preparation.isEstimateComplete,
+                          preparation.estimateIssue?.contains("kiekį") == true,
+                          workflow.preparationProgress?.stage == .complete else {
+                        throw TenderError.invalidModel("Nesant kiekio nepratęsta dokumentų peržiūros eiga arba neparodyta sąmatos klaida.")
+                    }
+                    print("Tikra AI eiga tęsė nepriklausomus etapus, o trūkstamą kiekį aiškiai pažymėjo.")
+                }
             }
         } catch {
             FileHandle.standardError.write(Data("AI testas nepavyko: \(error.localizedDescription)\n".utf8))
