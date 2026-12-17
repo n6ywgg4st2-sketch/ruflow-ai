@@ -248,6 +248,8 @@ struct DocumentFillCheck {
         let versionRequirements = try store.requirements(for: versionTender)
         guard versionResponse.message.contains("Paruoštų analizei dokumentų: 1"),
               versionResponse.message.contains("senesnėmis dokumentų versijomis"),
+              versionResponse.message.contains("Reikalavimas „Būtinas sertifikatas“"),
+              versionResponse.message.contains("Naujausia_versija.csv, v1, Eilutė 1"),
               versionRequirements.contains(where: {
                   $0.id == oldRequirement.id && $0.status == .confirmed && $0.source.documentID == oldVersion.id
               }),

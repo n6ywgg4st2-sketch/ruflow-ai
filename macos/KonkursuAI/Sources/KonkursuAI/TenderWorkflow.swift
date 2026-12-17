@@ -207,7 +207,15 @@ final class TenderWorkflow: ObservableObject {
                 $0.status != .rejected && $0.source?.documentID.map(olderIDs.contains) == true
             }
             if !staleMaterials.isEmpty || !staleRequirements.isEmpty || !staleFields.isEmpty {
-                analysisIssues.append("Yra senesnėmis dokumentų versijomis pagrįstų laukų (\(staleFields.count)), pozicijų (\(staleMaterials.count)) arba reikalavimų (\(staleRequirements.count)); juos būtina peržiūrėti. Patvirtintos reikšmės nepakeistos.")
+                func sourceLabel(_ evidence: Evidence?) -> String {
+                    guard let evidence else { return "šaltinis nežinomas" }
+                    return "\(evidence.filename), v\(evidence.version.map(String.init) ?? "?"), \(evidence.location)"
+                }
+                let affectedFields = staleFields.map { "Laukas „\($0.label)“ (\(sourceLabel($0.source)))" }
+                let affectedMaterials = staleMaterials.map { "Pozicija „\($0.name)“ (\(sourceLabel($0.source)))" }
+                let affectedRequirements = staleRequirements.map { "Reikalavimas „\($0.title)“ (\(sourceLabel($0.source)))" }
+                analysisIssues.append("Yra senesnėmis dokumentų versijomis pagrįstų duomenų; juos būtina peržiūrėti. Patvirtintos reikšmės nepakeistos: " +
+                    (affectedFields + affectedMaterials + affectedRequirements).joined(separator: "; ") + ".")
             }
             if latestVersions(try store.documents(for: tenderID)) != documents {
                 analysisIssues.append("Analizės metu dokumentai pasikeitė; pakartokite analizę.")
