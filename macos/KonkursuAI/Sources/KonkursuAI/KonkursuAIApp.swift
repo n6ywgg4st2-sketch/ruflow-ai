@@ -409,11 +409,13 @@ private struct TenderDashboard: View {
         let historical = store.materialChangeEvents.filter { $0.decision != "rejected" && $0.restoredAt == nil }
             .map(\.before)
         let inventoryChanges = MaterialInventoryChange.find(documents: store.documents, materials: store.materials + historical)
+        let requirementChanges = RequirementVersionChange.find(documents: store.documents, requirements: store.requirements)
+        let fieldChanges = FieldVersionChange.find(fields: store.fields, documents: store.documents)
         return VStack(alignment: .leading, spacing: 8) {
             Text("Pakeitimų centras").font(.headline)
             Text("Lyginamos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Galimi pridėjimai ir pašalinimai turi būti patikrinti dokumente: ištraukimas gali būti nepilnas. Sumos – prognozė be PVM, ne patvirtinta sąmata.")
                 .font(.caption).foregroundStyle(.secondary)
-            if changes.isEmpty && inventoryChanges.isEmpty {
+            if changes.isEmpty && inventoryChanges.isEmpty && requirementChanges.isEmpty && fieldChanges.isEmpty {
                 Text("Palyginamų pozicijų pakeitimų nerasta; tai neįrodo, kad dokumentai nepasikeitė.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -456,6 +458,31 @@ private struct TenderDashboard: View {
                         Button("Šaltinis") { selectedEvidence = source }
                     }
                 }.font(.caption)
+            }
+            if !fieldChanges.isEmpty {
+                Text("Laukų ir terminų pasiūlymai").font(.subheadline.weight(.medium))
+                ForEach(fieldChanges) { change in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(change.field.label): \(change.previous.value) → \(change.current.value). Būsena: \(statusText(change.field.status)).")
+                        HStack {
+                            Button("Ankstesnis šaltinis") { selectedEvidence = change.previous.evidence }
+                            Button("Naujas šaltinis") { selectedEvidence = change.current.evidence }
+                        }
+                    }.font(.caption)
+                }
+                Text("Šie pasiūlymai automatiškai neatnaujina priminimų.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !requirementChanges.isEmpty {
+                Text("Galimi reikalavimų pakeitimai").font(.subheadline.weight(.medium))
+                Text("Palygintas ištrauktų reikalavimų tekstas; dėl nepilno ištraukimo šie skirtumai nėra patvirtinti.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(requirementChanges) { change in
+                    HStack {
+                        Text("\(change.document.filename) · v\(change.document.version) · \(change.kind == .added ? "galimai naujas" : "naujoje versijoje nerastas") reikalavimas: \(change.requirement.title)")
+                        Button("Šaltinis") { selectedEvidence = change.requirement.source }
+                    }.font(.caption)
+                }
             }
             if !store.materialChangeEvents.isEmpty {
                 Text("Sprendimų istorija").font(.subheadline.weight(.medium))

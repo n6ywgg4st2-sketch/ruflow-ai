@@ -171,8 +171,12 @@ vėliau nepakeistos ir dokumento versija tebėra naujausia. Grąžinus ankstesn�
 kiekį, pardavimo kainą reikia vėl patvirtinti, o senas šaltinis lieka pasenęs.
 Esami dokumentai automatiškai neatnaujinami. Pagal unikalias pozicijas
 parodomi galimi pridėjimai ir naujoje versijoje nerastos pozicijos; kadangi
-ištraukimas gali būti nepilnas, tai nėra patvirtinti pakeitimai. Terminų
-poveikis ir galutinė pasiūlymo patikra dar neįgyvendinti.
+ištraukimas gali būti nepilnas, tai nėra patvirtinti pakeitimai. Reikalavimų
+tekstas lyginamas taip pat atsargiai: galimi nauji ar nerasti reikalavimai
+rodomi atskirai, bet jų atitikmenys nesuporuojami automatiškai. Terminų
+pasiūlymai rodomi, jei abiejose versijose yra po vieną skirtingą to paties
+lauko reikšmę. Priminimai automatiškai neatnaujinami, o galutinė pasiūlymo
+patikra dar neįgyvendinta.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria

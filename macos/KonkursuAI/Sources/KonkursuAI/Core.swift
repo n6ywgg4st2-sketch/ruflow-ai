@@ -55,6 +55,37 @@ struct FieldHistory: Codable, Equatable, Identifiable {
     var changedAt: String
 }
 
+struct FieldVersionChange: Identifiable {
+    let field: TenderField
+    let previous: FieldCandidate
+    let current: FieldCandidate
+    var id: String { "\(field.key):\(previous.evidence.documentID ?? ""):\(current.evidence.documentID ?? "")" }
+
+    static func find(fields: [TenderField], documents: [DocumentRecord]) -> [FieldVersionChange] {
+        var result: [FieldVersionChange] = []
+        for versions in Dictionary(grouping: documents, by: \.filename).values {
+            let sorted = versions.sorted { $0.version < $1.version }
+            guard sorted.count >= 2 else { continue }
+            let old = sorted[sorted.count - 2], new = sorted[sorted.count - 1]
+            guard old.status == .ready, new.status == .ready else { continue }
+            for field in fields {
+                var candidates = field.candidates
+                if let value = field.value, let source = field.source {
+                    candidates.append(FieldCandidate(value: value, evidence: source))
+                }
+                let previous = candidates.filter { $0.evidence.documentID == old.id }
+                let current = candidates.filter { $0.evidence.documentID == new.id }
+                let previousValues = Set(previous.map(\.value)), currentValues = Set(current.map(\.value))
+                guard previousValues.count == 1, currentValues.count == 1,
+                      previousValues != currentValues, let before = previous.first, let after = current.first else { continue }
+                result.append(FieldVersionChange(field: field, previous: before, current: after))
+            }
+        }
+        return result.sorted { ($0.current.evidence.filename, $0.field.label, $0.id) <
+                               ($1.current.evidence.filename, $1.field.label, $1.id) }
+    }
+}
+
 struct TenderMaterial: Codable, Equatable, Identifiable {
     var id: String
     var tenderID: String
@@ -207,6 +238,43 @@ struct TenderRequirement: Codable, Equatable, Identifiable {
     var mandatory: Bool
     var status: ReviewStatus
     var source: Evidence
+}
+
+struct RequirementVersionChange: Identifiable {
+    enum Kind { case added, missing }
+    let kind: Kind
+    let requirement: TenderRequirement
+    let document: DocumentRecord
+    var id: String { "\(kind == .added ? "added" : "missing"):\(requirement.id):\(document.id)" }
+
+    static func find(documents: [DocumentRecord], requirements: [TenderRequirement]) -> [RequirementVersionChange] {
+        func key(_ requirement: TenderRequirement) -> String {
+            let lot = (requirement.lot ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = requirement.title.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                                                   locale: Locale(identifier: "lt_LT"))
+                .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return lot + "\u{1f}" + title
+        }
+        var changes: [RequirementVersionChange] = []
+        for versions in Dictionary(grouping: documents, by: \.filename).values {
+            let sorted = versions.sorted { $0.version < $1.version }
+            guard sorted.count >= 2 else { continue }
+            let previous = sorted[sorted.count - 2], latest = sorted[sorted.count - 1]
+            guard previous.status == .ready, latest.status == .ready else { continue }
+            let old = Dictionary(grouping: requirements.filter { $0.source.documentID == previous.id }, by: key)
+            let new = Dictionary(grouping: requirements.filter { $0.source.documentID == latest.id }, by: key)
+            for identity in Set(old.keys).union(new.keys).sorted() {
+                let before = old[identity] ?? [], after = new[identity] ?? []
+                if before.isEmpty, after.count == 1 {
+                    changes.append(RequirementVersionChange(kind: .added, requirement: after[0], document: latest))
+                } else if before.count == 1, after.isEmpty {
+                    changes.append(RequirementVersionChange(kind: .missing, requirement: before[0], document: latest))
+                }
+            }
+        }
+        return changes.sorted { ($0.document.filename, $0.requirement.title, $0.id) <
+                                ($1.document.filename, $1.requirement.title, $1.id) }
+    }
 }
 
 struct RequirementCandidate: Codable, Equatable {

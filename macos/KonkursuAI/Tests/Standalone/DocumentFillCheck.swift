@@ -333,6 +333,40 @@ struct DocumentFillCheck {
               inventoryChanges.contains(where: { $0.kind == .added && $0.material.id == addedCandidate.id }) else {
             throw TenderError.unreadable("Galimi pridėjimai, pašalinimai arba nevienareikšmiai atitikmenys nustatyti neteisingai.")
         }
+        let oldEvidence = Evidence(documentID: oldCostDocument.id, filename: oldCostDocument.filename, version: 1,
+                                   location: oldPage.location, quote: oldPage.text)
+        let newEvidence = Evidence(documentID: newCostDocument.id, filename: newCostDocument.filename, version: 2,
+                                   location: newPage.location, quote: newPage.text)
+        let oldGuarantee = TenderRequirement(id: UUID().uuidString, tenderID: costTender, lot: nil,
+            title: "Garantija 24 mėnesiai", mandatory: true, status: .confirmed, source: oldEvidence)
+        let newGuarantee = TenderRequirement(id: UUID().uuidString, tenderID: costTender, lot: nil,
+            title: "Garantija 36 mėnesiai", mandatory: true, status: .suggested, source: newEvidence)
+        let sameRequirementOld = TenderRequirement(id: UUID().uuidString, tenderID: costTender, lot: nil,
+            title: "Būtinas sertifikatas", mandatory: true, status: .confirmed, source: oldEvidence)
+        let sameRequirementNew = TenderRequirement(id: UUID().uuidString, tenderID: costTender, lot: nil,
+            title: "būtinas  sertifikatas", mandatory: true, status: .suggested, source: newEvidence)
+        let requirementChanges = RequirementVersionChange.find(
+            documents: try store.documents(for: costTender),
+            requirements: [oldGuarantee, newGuarantee, sameRequirementOld, sameRequirementNew])
+        guard requirementChanges.count == 2,
+              requirementChanges.contains(where: { $0.kind == .missing && $0.requirement.id == oldGuarantee.id }),
+              requirementChanges.contains(where: { $0.kind == .added && $0.requirement.id == newGuarantee.id }),
+              oldGuarantee.status == .confirmed else {
+            throw TenderError.unreadable("Reikalavimų pokyčių peržiūra neteisinga arba pakeitė patvirtintus duomenis.")
+        }
+        let changedDeadline = TenderField(id: UUID().uuidString, key: "pasiulymo_terminas", label: "Pasiūlymo terminas",
+            dataType: "Data", instruction: "", value: "2026-01-10", status: .confirmed, source: oldEvidence,
+            candidates: [FieldCandidate(value: "2026-01-20", evidence: newEvidence)])
+        let fieldChanges = FieldVersionChange.find(fields: [changedDeadline], documents: try store.documents(for: costTender))
+        guard fieldChanges.count == 1, fieldChanges[0].previous.value == "2026-01-10",
+              fieldChanges[0].current.value == "2026-01-20", fieldChanges[0].field.status == .confirmed else {
+            throw TenderError.unreadable("Patvirtinto termino pakeitimo peržiūra neteisinga.")
+        }
+        var ambiguousDeadline = changedDeadline
+        ambiguousDeadline.candidates.append(FieldCandidate(value: "2026-01-21", evidence: newEvidence))
+        guard FieldVersionChange.find(fields: [ambiguousDeadline], documents: try store.documents(for: costTender)).isEmpty else {
+            throw TenderError.unreadable("Dviprasmis termino pasiūlymas neturėjo būti pasirinktas automatiškai.")
+        }
         var changedSpecification = newCostMaterial
         changedSpecification.specification = "100 mm"
         let changedProduct = MaterialVersionChange(old: oldCostMaterial, new: changedSpecification)
