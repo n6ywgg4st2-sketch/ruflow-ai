@@ -1,6 +1,7 @@
 import Foundation
 import PDFKit
 import CoreText
+import CSQLite
 
 extension Bundle {
     static var module: Bundle { .main }
@@ -321,6 +322,75 @@ struct DocumentFillCheck {
                                          materials: originalMaterials + [newCostMaterial]).isEmpty else {
             throw TenderError.unreadable("Dviprasmiškam ar techniškai pasikeitusiam atitikmeniui netinkamai apskaičiuotas poveikis.")
         }
+        guard var staleMaterial = originalMaterials.first(where: { $0.id == oldCostMaterial.id }) else {
+            throw TenderError.database("Nerasta ankstesnė medžiaga.")
+        }
+        staleMaterial.unitCost = 11
+        try store.saveMaterials([staleMaterial], tenderID: costTender)
+        do {
+            try store.acceptMaterialQuantityChange(changes[0])
+            throw TenderError.unreadable("Pasenusi kiekio peržiūra neturėjo būti patvirtinta.")
+        } catch TenderError.invalidInput { }
+        let unchangedAfterRejection = try store.materials(for: costTender)
+        guard unchangedAfterRejection.count == 2,
+              try store.materialChangeHistory(tenderID: costTender).isEmpty else {
+            throw TenderError.database("Atmetus pasenusią peržiūrą duomenys arba istorija pasikeitė.")
+        }
+        try store.saveMaterials([oldCostMaterial], tenderID: costTender, confirmSellingPrices: true)
+        let freshChanges = MaterialVersionChange.find(documents: try store.documents(for: costTender),
+                                                       materials: try store.materials(for: costTender))
+        var duplicate = newCostMaterial
+        duplicate.id = UUID().uuidString
+        try store.saveMaterials([duplicate], tenderID: costTender)
+        do {
+            try store.acceptMaterialQuantityChange(freshChanges[0])
+            throw TenderError.unreadable("Dviprasmis kiekio pakeitimas neturėjo būti patvirtintas.")
+        } catch TenderError.invalidInput { }
+        try store.deleteMaterial(duplicate.id)
+
+        var injectionDB: OpaquePointer?
+        guard sqlite3_open(file("Duomenu_baze.sqlite3").path, &injectionDB) == SQLITE_OK else {
+            throw TenderError.database("Nepavyko paruošti transakcijos klaidos bandymo.")
+        }
+        defer { sqlite3_close(injectionDB) }
+        guard sqlite3_exec(injectionDB, """
+            CREATE TRIGGER test_quantity_rollback BEFORE DELETE ON materials
+            BEGIN SELECT RAISE(ABORT, 'synthetic rollback test'); END;
+            """, nil, nil, nil) == SQLITE_OK else {
+            throw TenderError.database("Nepavyko paruošti transakcijos klaidos bandymo.")
+        }
+        do {
+            try store.acceptMaterialQuantityChange(freshChanges[0])
+            throw TenderError.unreadable("SQLite klaida neturėjo būti ignoruojama.")
+        } catch TenderError.database { }
+        let rolledBack = try store.materials(for: costTender)
+        guard rolledBack.count == 2, rolledBack.contains(freshChanges[0].old),
+              rolledBack.contains(freshChanges[0].new),
+              try store.materialChangeHistory(tenderID: costTender).isEmpty,
+              sqlite3_exec(injectionDB, "DROP TRIGGER test_quantity_rollback;", nil, nil, nil) == SQLITE_OK else {
+            throw TenderError.database("Nepavyko atšaukti dalinės SQLite transakcijos.")
+        }
+        try store.acceptMaterialQuantityChange(freshChanges[0])
+        let accepted = try store.materials(for: costTender)
+        let changeHistory = try store.materialChangeHistory(tenderID: costTender)
+        guard accepted.count == 1, var updatedMaterial = accepted.first,
+              updatedMaterial.id == oldCostMaterial.id, updatedMaterial.quantity == "150",
+              updatedMaterial.source?.documentID == newCostDocument.id,
+              updatedMaterial.unitCost == 10, updatedMaterial.unitSellingPrice == 12,
+              !updatedMaterial.sellingPriceConfirmed,
+              CostCalculator.confirmedCustomerTotal(accepted) == nil,
+              changeHistory.count == 1, changeHistory[0].before.quantity == "100",
+              changeHistory[0].before.sellingPriceConfirmed,
+              changeHistory[0].proposed.quantity == "150" else {
+            throw TenderError.database("Kiekio patvirtinimas neapsaugojo kainos ar neišsaugojo istorijos.")
+        }
+        updatedMaterial.sellingPriceConfirmed = true
+        try store.saveMaterials([updatedMaterial], tenderID: costTender, confirmSellingPrices: true)
+        let confirmedTotal = CostCalculator.confirmedCustomerTotal(try store.materials(for: costTender))
+        guard confirmedTotal?.net == 1800 else {
+            throw TenderError.unreadable("Pakartotinai patvirtinus pardavimo kainą sąmatos suma neatitinka 1800 EUR.")
+        }
+        print("GERAI: patvirtintas kiekio pokytis įrašytas atomiškai, istorija išsaugota, o pardavimo kainą reikia patvirtinti iš naujo")
         print("GERAI: versijų peržiūra parodo 1000 → 1500 savikainą ir 1200 → 1800 pardavimo prognozę nepakeisdama patvirtintų duomenų")
         print("GERAI: analizuojama tik naujausia dokumento versija, senas patvirtintas reikalavimas išsaugomas ir pažymimas peržiūrai")
         try store.saveSetting(key: "llama_cli_path", value: previousExecutable)

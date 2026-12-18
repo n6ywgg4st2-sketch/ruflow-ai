@@ -99,6 +99,16 @@ struct MaterialVersionChange: Identifiable {
         old.name == new.name && old.specification == new.specification && old.unit == new.unit
     }
 
+    var canAcceptQuantity: Bool {
+        sameProduct && old.quantity != new.quantity && old.tenderID == new.tenderID &&
+            old.quantity.flatMap(CostCalculator.parseDecimal).map { $0 > 0 } == true &&
+            new.quantity.flatMap(CostCalculator.parseDecimal).map { $0 > 0 } == true &&
+            new.status == .suggested && new.unitCost == nil && new.unitSellingPrice == nil &&
+            !new.sellingPriceConfirmed && new.currency == nil && new.vatRate == nil &&
+            new.laborCost == nil && new.transportCost == nil && new.additionalCost == nil &&
+            new.overheadCost == nil && new.riskReserve == nil && new.markupPercent == nil
+    }
+
     func impact(unitPrice: Decimal?) -> (old: Decimal, new: Decimal, difference: Decimal)? {
         guard sameProduct, let price = unitPrice, price >= 0,
               let oldQuantity = old.quantity.flatMap(CostCalculator.parseDecimal), oldQuantity > 0,
@@ -137,6 +147,13 @@ struct MaterialVersionChange: Identifiable {
         return changes.sorted { ($0.old.source?.filename ?? "", $0.old.position ?? "") <
                                  ($1.old.source?.filename ?? "", $1.old.position ?? "") }
     }
+}
+
+struct MaterialChangeHistory: Identifiable {
+    let id: String
+    let before: TenderMaterial
+    let proposed: TenderMaterial
+    let changedAt: String
 }
 
 struct TenderRequirement: Codable, Equatable, Identifiable {
@@ -780,6 +797,68 @@ final class TenderStore: ObservableObject {
     func deleteMaterial(_ id: String) throws {
         try execute("DELETE FROM materials WHERE id=\(literal(id));")
         try reload()
+    }
+
+    func acceptMaterialQuantityChange(_ preview: MaterialVersionChange) throws {
+        guard preview.canAcceptQuantity, let source = preview.new.source,
+              let newDocumentID = source.documentID, let quantity = preview.new.quantity else {
+            throw TenderError.invalidInput("Galima patvirtinti tik vienareikšmį kiekio pokytį be kitų prekės ar kainos pakeitimų.")
+        }
+        let tenderID = preview.old.tenderID
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let current = try materials(for: tenderID)
+            let documents = try documents(for: tenderID)
+            guard current.contains(preview.old), current.contains(preview.new),
+                  MaterialVersionChange.find(documents: documents, materials: current).contains(where: {
+                      $0.old == preview.old && $0.new == preview.new
+                  }),
+                  let document = documents.first(where: { $0.id == newDocumentID && $0.status == .ready }),
+                  document.filename == source.filename, document.version == source.version,
+                  let page = try pages(for: newDocumentID).first(where: { $0.location == source.location }),
+                  !source.quote.isEmpty, page.text.contains(source.quote),
+                  try Self.quoteSupports(value: quantity, dataType: "Skaičius", quote: source.quote) else {
+                throw TenderError.invalidInput("Peržiūra paseno, atitikmuo nevienareikšmis arba naujo kiekio nepagrindžia dokumento citata.")
+            }
+            let before = String(decoding: try JSONEncoder().encode(preview.old), as: UTF8.self)
+            let proposed = String(decoding: try JSONEncoder().encode(preview.new), as: UTF8.self)
+            let encodedSource = String(decoding: try JSONEncoder().encode(source), as: UTF8.self)
+            try execute("""
+                INSERT INTO material_change_history(id,tender_id,material_id,before_json,proposal_json,changed_at)
+                VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(literal(preview.old.id)),
+                       \(literal(before)),\(literal(proposed)),\(literal(now())));
+                UPDATE materials SET quantity=\(literal(quantity)),source_json=\(literal(encodedSource)),
+                                     selling_price_confirmed=0
+                WHERE id=\(literal(preview.old.id)) AND tender_id=\(literal(tenderID));
+                DELETE FROM materials WHERE id=\(literal(preview.new.id)) AND tender_id=\(literal(tenderID));
+                """)
+            try execute("COMMIT;")
+        } catch let originalError {
+            do { try execute("ROLLBACK;") }
+            catch {
+                throw TenderError.database("Pakeitimo klaida: \(originalError.localizedDescription); atšaukimo klaida: \(error.localizedDescription)")
+            }
+            throw originalError
+        }
+        clearPriceCandidates(materialID: preview.old.id)
+        clearPriceCandidates(materialID: preview.new.id)
+        try reload()
+    }
+
+    func materialChangeHistory(tenderID: String) throws -> [MaterialChangeHistory] {
+        try query("""
+            SELECT id,before_json,proposal_json,changed_at FROM material_change_history
+            WHERE tender_id=\(literal(tenderID)) ORDER BY changed_at DESC,id;
+            """).map { row in
+            guard let id = row["id"], let before = row["before_json"], let proposed = row["proposal_json"],
+                  let changedAt = row["changed_at"] else {
+                throw TenderError.database("Kiekio pakeitimo istorijoje trūksta duomenų.")
+            }
+            return try MaterialChangeHistory(id: id,
+                before: JSONDecoder().decode(TenderMaterial.self, from: Data(before.utf8)),
+                proposed: JSONDecoder().decode(TenderMaterial.self, from: Data(proposed.utf8)),
+                changedAt: changedAt)
+        }
     }
 
     func requirements(for tenderID: String) throws -> [TenderRequirement] {
@@ -1607,6 +1686,11 @@ final class TenderStore: ObservableObject {
                 quantity TEXT, unit TEXT, unit_price TEXT, currency TEXT, vat_rate TEXT,
                 status TEXT NOT NULL, source_json TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS material_change_history(
+                id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
+                material_id TEXT NOT NULL, before_json TEXT NOT NULL, proposal_json TEXT NOT NULL,
+                changed_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS tasks(
                 id TEXT PRIMARY KEY, tender_id TEXT NOT NULL REFERENCES tenders(id) ON DELETE CASCADE,
                 requirement_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL,
@@ -1681,6 +1765,9 @@ final class TenderStore: ObservableObject {
         )
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,\(literal(now())));"
+        )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,\(literal(now())));"
         )
     }
 

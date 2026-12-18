@@ -159,9 +159,11 @@ paliekami nepakeisti ir pažymimi peržiūrai; kol jų yra, analizė laikoma dal
 Pasikeitus dokumentų rinkiniui analizės metu, ją reikia paleisti iš naujo.
 „Pakeitimų centras“ palygina unikaliai pagal dalį ir pozicijos numerį susietas
 dviejų paskutinių versijų medžiagas, pateikia šaltinius bei kiekio poveikio
-prognozę be PVM, jei prekė, specifikacija ir vienetas nepasikeitė. Tai tik
-peržiūra: pakeitimai nepriimami automatiškai, pridėjimai, šalinimai ir
-terminų poveikis nenustatomi, o galutinė sąmata neperskaičiuojama.
+prognozę be PVM, jei prekė, specifikacija ir vienetas nepasikeitė. Tokį
+kiekio pakeitimą galima priimti atskirai po patvirtinimo: ankstesnė reikšmė
+ir pasiūlymas išsaugomi SQLite istorijoje, o pardavimo kainą reikia patvirtinti
+iš naujo. Esami dokumentai automatiškai neatnaujinami. Pridėjimai, šalinimai,
+terminų poveikis ir galutinė pasiūlymo patikra dar neįgyvendinti.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria

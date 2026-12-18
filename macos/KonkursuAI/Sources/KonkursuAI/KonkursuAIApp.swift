@@ -68,6 +68,7 @@ private struct TenderDashboard: View {
     @State private var isShowingDocumentFiller = false
     @State private var isCreatingField = false
     @State private var selectedEvidence: Evidence?
+    @State private var quantityChangeToConfirm: MaterialVersionChange?
     @State private var chatQuestion = ""
     @State private var chatAnswer: ChatAnswer?
     @State private var isAsking = false
@@ -179,6 +180,19 @@ private struct TenderDashboard: View {
             Button("Gerai", role: .cancel) { draftPackagePath = nil }
         } message: {
             Text("Tik vidiniam naudojimui, neperduokite užsakovui. \(draftPackagePath ?? "")")
+        }
+        .alert("Patvirtinti kiekio pakeitimą?", isPresented: Binding(
+            get: { quantityChangeToConfirm != nil },
+            set: { if !$0 { quantityChangeToConfirm = nil } }
+        ), presenting: quantityChangeToConfirm) { change in
+            Button("Patvirtinti kiekį") {
+                do { try store.acceptMaterialQuantityChange(change) }
+                catch { store.setError(error) }
+                quantityChangeToConfirm = nil
+            }
+            Button("Atšaukti", role: .cancel) { quantityChangeToConfirm = nil }
+        } message: { change in
+            Text("„\(change.old.name)“: \(change.old.quantity ?? "–") → \(change.new.quantity ?? "–") \(change.old.unit ?? ""). Ankstesni duomenys išsaugomi istorijoje. Pardavimo kainos patvirtinimas bus panaikintas; kainą ir dokumentus reikės peržiūrėti iš naujo.")
         }
         .task {
             workflow.resumePendingDocuments()
@@ -360,7 +374,7 @@ private struct TenderDashboard: View {
         let changes = MaterialVersionChange.find(documents: store.documents, materials: store.materials)
         return VStack(alignment: .leading, spacing: 8) {
             Text("Pakeitimų centras").font(.headline)
-            Text("Palygintos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Pridėjimai ir pašalinimai dar netikrinami. Sumos – peržiūros prognozė be PVM, ne patvirtinta sąmata; niekas automatiškai nekeičiama.")
+            Text("Palygintos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Pridėjimai ir pašalinimai dar netikrinami. Sumos – peržiūros prognozė be PVM, ne patvirtinta sąmata; duomenys keičiami tik patvirtinus.")
                 .font(.caption).foregroundStyle(.secondary)
             if changes.isEmpty {
                 Text("Palyginamų pozicijų pakeitimų nerasta; tai neįrodo, kad dokumentai nepasikeitė.")
@@ -378,7 +392,7 @@ private struct TenderDashboard: View {
                     if let sale = change.impact(unitPrice: change.old.unitSellingPrice) {
                         Text("Pardavimo prognozė be PVM (\(change.old.currency ?? "valiuta nežinoma")): \(amountText(sale.old)) → \(amountText(sale.new)), skirtumas \(amountText(sale.difference)). Ankstesnė kaina \(change.old.sellingPriceConfirmed ? "patvirtinta" : "nepatvirtinta").")
                     } else { Text("Pardavimo kainos poveikis nenustatytas.") }
-                    Text("Būsena: būtina peržiūra; automatinio priėmimo dar nėra. Poveikis terminams nenustatytas.")
+                    Text("Būsena: būtina peržiūra. Poveikis terminams nenustatytas.")
                         .foregroundStyle(.secondary)
                     HStack {
                         if let source = change.old.source {
@@ -386,6 +400,9 @@ private struct TenderDashboard: View {
                         }
                         if let source = change.new.source {
                             Button("Naujas šaltinis") { selectedEvidence = source }
+                        }
+                        if change.canAcceptQuantity {
+                            Button("Priimti kiekį…") { quantityChangeToConfirm = change }
                         }
                     }
                 }
