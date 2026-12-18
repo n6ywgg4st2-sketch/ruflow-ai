@@ -119,6 +119,17 @@ jobs:
             swift test --package-path "$PACKAGE" --xunit-output "$GITHUB_WORKSPACE/TestResults/XCTest.xml" \
             2>&1 | tee BuildLogs/tests.log
 
+      - name: Patikrinti dokumentų pildymą ir kiekių pakeitimus
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -m venv "$RUNNER_TEMP/konkursuai-test-venv"
+          "$RUNNER_TEMP/konkursuai-test-venv/bin/python" -m pip install \
+            -r "$PACKAGE/Tests/Standalone/requirements.txt" 2>&1 | tee BuildLogs/standalone-dependencies.log
+          PYTHON="$RUNNER_TEMP/konkursuai-test-venv/bin/python" \
+            bash "$PACKAGE/scripts/test-document-fill-standalone.sh" \
+              "$GITHUB_WORKSPACE/TestResults/Standalone" 2>&1 | tee BuildLogs/standalone-tests.log
+
       - name: Patikrinti OCR be tinklo
         if: ${{ steps.ocr.outcome == 'success' }}
         continue-on-error: ${{ inputs.variant != 'full' }}

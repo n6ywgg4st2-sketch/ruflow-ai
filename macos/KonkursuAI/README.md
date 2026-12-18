@@ -230,8 +230,8 @@ su Metal, sintetinio OCR testo ir realaus vietinio modelio ištraukimo testo.
 
 Artefaktų pavadinimai: `KonkursuAI-arm64-development.dmg/.zip` arba
 `KonkursuAI-arm64-full.dmg/.zip`, taip pat `TestResults` ir `BuildLogs`.
-`TestResults/Demo` papildomai pateikia sintetines užpildytas DOCX, XLSX ir PDF
-kopijas bei jų tuščius šablonus.
+`TestResults/Demo` ir `TestResults/Standalone` papildomai pateikia sintetines
+užpildytas DOCX, XLSX ir PDF kopijas bei jų tuščius šablonus.
 Build nėra pasirašytas Developer ID sertifikatu ir nėra notarizuotas.
 
 ## Vietinis kūrimas ir testai
@@ -257,7 +257,7 @@ programos naudotojui):
 
 ```bash
 python3 -m venv /tmp/konkursuai-test-venv
-/tmp/konkursuai-test-venv/bin/pip install openpyxl python-docx
+/tmp/konkursuai-test-venv/bin/pip install -r macos/KonkursuAI/Tests/Standalone/requirements.txt
 PYTHON=/tmp/konkursuai-test-venv/bin/python \
   bash macos/KonkursuAI/scripts/test-document-fill-standalone.sh /tmp/konkursuai-test-output
 ```
