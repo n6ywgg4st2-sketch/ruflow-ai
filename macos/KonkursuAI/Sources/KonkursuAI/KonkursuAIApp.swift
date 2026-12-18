@@ -69,6 +69,7 @@ private struct TenderDashboard: View {
     @State private var isCreatingField = false
     @State private var selectedEvidence: Evidence?
     @State private var quantityChangeToConfirm: MaterialVersionChange?
+    @State private var quantityChangeToReject: MaterialVersionChange?
     @State private var chatQuestion = ""
     @State private var chatAnswer: ChatAnswer?
     @State private var isAsking = false
@@ -193,6 +194,19 @@ private struct TenderDashboard: View {
             Button("Atšaukti", role: .cancel) { quantityChangeToConfirm = nil }
         } message: { change in
             Text("„\(change.old.name)“: \(change.old.quantity ?? "–") → \(change.new.quantity ?? "–") \(change.old.unit ?? ""). Ankstesni duomenys išsaugomi istorijoje. Pardavimo kainos patvirtinimas bus panaikintas; kainą ir dokumentus reikės peržiūrėti iš naujo.")
+        }
+        .alert("Atmesti kiekio pasiūlymą?", isPresented: Binding(
+            get: { quantityChangeToReject != nil },
+            set: { if !$0 { quantityChangeToReject = nil } }
+        ), presenting: quantityChangeToReject) { change in
+            Button("Atmesti pasiūlymą", role: .destructive) {
+                do { try store.rejectMaterialQuantityChange(change) }
+                catch { store.setError(error) }
+                quantityChangeToReject = nil
+            }
+            Button("Atšaukti", role: .cancel) { quantityChangeToReject = nil }
+        } message: { change in
+            Text("Atmetamas pasiūlytas kiekis \(change.new.quantity ?? "–"). Ankstesnė reikšmė nekeičiama, bet jos šaltinis lieka pasenęs ir jį būtina peržiūrėti.")
         }
         .task {
             workflow.resumePendingDocuments()
@@ -403,6 +417,7 @@ private struct TenderDashboard: View {
                         }
                         if change.canAcceptQuantity {
                             Button("Priimti kiekį…") { quantityChangeToConfirm = change }
+                            Button("Atmesti kiekį…") { quantityChangeToReject = change }
                         }
                     }
                 }
@@ -410,6 +425,17 @@ private struct TenderDashboard: View {
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            }
+            if !store.materialChangeEvents.isEmpty {
+                Text("Sprendimų istorija").font(.subheadline.weight(.medium))
+                ForEach(store.materialChangeEvents) { event in
+                    HStack {
+                        Text("\(event.changedAt) · \(event.before.source?.filename ?? "Dokumentas") · pozicija \(event.before.position ?? "–") · \(event.before.quantity ?? "–") → \(event.proposed.quantity ?? "–") · \(event.decision == "accepted" ? "priimta" : "atmesta")")
+                        if let source = event.proposed.source {
+                            Button("Šaltinis") { selectedEvidence = source }
+                        }
+                    }.font(.caption)
+                }
             }
         }
     }

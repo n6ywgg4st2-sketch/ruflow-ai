@@ -348,6 +348,23 @@ struct DocumentFillCheck {
         } catch TenderError.invalidInput { }
         try store.deleteMaterial(duplicate.id)
 
+        try store.rejectMaterialQuantityChange(freshChanges[0])
+        let rejectionStore = try TenderStore(databaseURL: file("Duomenu_baze.sqlite3"))
+        let rejectedItems = try rejectionStore.materials(for: costTender)
+        let rejectionHistory = try rejectionStore.materialChangeHistory(tenderID: costTender)
+        guard rejectedItems.contains(freshChanges[0].old),
+              rejectedItems.contains(where: { $0.id == freshChanges[0].new.id && $0.status == .rejected }),
+              rejectionHistory.count == 1, rejectionHistory[0].decision == "rejected",
+              MaterialVersionChange.find(documents: try store.documents(for: costTender),
+                                         materials: rejectedItems).isEmpty else {
+            throw TenderError.database("Atmetimas neišsaugotas arba pakeitė patvirtintus duomenis.")
+        }
+        do {
+            try store.acceptMaterialQuantityChange(freshChanges[0])
+            throw TenderError.unreadable("Atmesto pasiūlymo pasenusi peržiūra neturėjo būti patvirtinta.")
+        } catch TenderError.invalidInput { }
+        try store.saveMaterials([newCostMaterial], tenderID: costTender)
+
         var injectionDB: OpaquePointer?
         guard sqlite3_open(file("Duomenu_baze.sqlite3").path, &injectionDB) == SQLITE_OK else {
             throw TenderError.database("Nepavyko paruošti transakcijos klaidos bandymo.")
@@ -366,7 +383,7 @@ struct DocumentFillCheck {
         let rolledBack = try store.materials(for: costTender)
         guard rolledBack.count == 2, rolledBack.contains(freshChanges[0].old),
               rolledBack.contains(freshChanges[0].new),
-              try store.materialChangeHistory(tenderID: costTender).isEmpty,
+              try store.materialChangeHistory(tenderID: costTender).count == 1,
               sqlite3_exec(injectionDB, "DROP TRIGGER test_quantity_rollback;", nil, nil, nil) == SQLITE_OK else {
             throw TenderError.database("Nepavyko atšaukti dalinės SQLite transakcijos.")
         }
@@ -379,9 +396,11 @@ struct DocumentFillCheck {
               updatedMaterial.unitCost == 10, updatedMaterial.unitSellingPrice == 12,
               !updatedMaterial.sellingPriceConfirmed,
               CostCalculator.confirmedCustomerTotal(accepted) == nil,
-              changeHistory.count == 1, changeHistory[0].before.quantity == "100",
-              changeHistory[0].before.sellingPriceConfirmed,
-              changeHistory[0].proposed.quantity == "150" else {
+              changeHistory.count == 2,
+              let acceptedHistory = changeHistory.first(where: { $0.decision == "accepted" }),
+              acceptedHistory.before.quantity == "100", acceptedHistory.before.sellingPriceConfirmed,
+              acceptedHistory.proposed.quantity == "150",
+              changeHistory.contains(where: { $0.decision == "rejected" }) else {
             throw TenderError.database("Kiekio patvirtinimas neapsaugojo kainos ar neišsaugojo istorijos.")
         }
         updatedMaterial.sellingPriceConfirmed = true

@@ -162,7 +162,9 @@ dviejų paskutinių versijų medžiagas, pateikia šaltinius bei kiekio poveikio
 prognozę be PVM, jei prekė, specifikacija ir vienetas nepasikeitė. Tokį
 kiekio pakeitimą galima priimti atskirai po patvirtinimo: ankstesnė reikšmė
 ir pasiūlymas išsaugomi SQLite istorijoje, o pardavimo kainą reikia patvirtinti
-iš naujo. Esami dokumentai automatiškai neatnaujinami. Pridėjimai, šalinimai,
+iš naujo. Pasiūlymą galima atmesti: ankstesnė reikšmė nekeičiama, bet jos
+seną šaltinį vis tiek būtina peržiūrėti. Priėmimas ir atmetimas rodomi
+sprendimų istorijoje. Esami dokumentai automatiškai neatnaujinami. Pridėjimai, šalinimai,
 terminų poveikis ir galutinė pasiūlymo patikra dar neįgyvendinti.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 

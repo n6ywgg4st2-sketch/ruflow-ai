@@ -154,6 +154,7 @@ struct MaterialChangeHistory: Identifiable {
     let before: TenderMaterial
     let proposed: TenderMaterial
     let changedAt: String
+    let decision: String
 }
 
 struct TenderRequirement: Codable, Equatable, Identifiable {
@@ -463,6 +464,7 @@ final class TenderStore: ObservableObject {
     @Published private(set) var fields: [TenderField] = []
     @Published private(set) var documents: [DocumentRecord] = []
     @Published private(set) var materials: [TenderMaterial] = []
+    @Published private(set) var materialChangeEvents: [MaterialChangeHistory] = []
     @Published private(set) var requirements: [TenderRequirement] = []
     @Published private(set) var tasks: [TenderTask] = []
     @Published private(set) var priceCandidatesByMaterial: [String: PriceCandidateSnapshot] = [:]
@@ -845,19 +847,56 @@ final class TenderStore: ObservableObject {
         try reload()
     }
 
+    func rejectMaterialQuantityChange(_ preview: MaterialVersionChange) throws {
+        guard preview.canAcceptQuantity else {
+            throw TenderError.invalidInput("Atmesti galima tik nepakitusį, neįkainotą kiekio pasiūlymą.")
+        }
+        let tenderID = preview.old.tenderID
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let current = try materials(for: tenderID)
+            let documents = try documents(for: tenderID)
+            guard current.contains(preview.old), current.contains(preview.new),
+                  MaterialVersionChange.find(documents: documents, materials: current).contains(where: {
+                      $0.old == preview.old && $0.new == preview.new
+                  }) else {
+                throw TenderError.invalidInput("Peržiūra paseno arba atitikmuo nevienareikšmis.")
+            }
+            let before = String(decoding: try JSONEncoder().encode(preview.old), as: UTF8.self)
+            let proposed = String(decoding: try JSONEncoder().encode(preview.new), as: UTF8.self)
+            try execute("""
+                INSERT INTO material_change_history(id,tender_id,material_id,before_json,proposal_json,changed_at,decision)
+                VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(literal(preview.old.id)),
+                       \(literal(before)),\(literal(proposed)),\(literal(now())),'rejected');
+                UPDATE materials SET status='rejected'
+                WHERE id=\(literal(preview.new.id)) AND tender_id=\(literal(tenderID));
+                """)
+            try execute("COMMIT;")
+        } catch let originalError {
+            do { try execute("ROLLBACK;") }
+            catch {
+                throw TenderError.database("Pakeitimo klaida: \(originalError.localizedDescription); atšaukimo klaida: \(error.localizedDescription)")
+            }
+            throw originalError
+        }
+        clearPriceCandidates(materialID: preview.new.id)
+        try reload()
+    }
+
     func materialChangeHistory(tenderID: String) throws -> [MaterialChangeHistory] {
         try query("""
-            SELECT id,before_json,proposal_json,changed_at FROM material_change_history
+            SELECT id,before_json,proposal_json,changed_at,decision FROM material_change_history
             WHERE tender_id=\(literal(tenderID)) ORDER BY changed_at DESC,id;
             """).map { row in
             guard let id = row["id"], let before = row["before_json"], let proposed = row["proposal_json"],
-                  let changedAt = row["changed_at"] else {
+                  let changedAt = row["changed_at"], let decision = row["decision"],
+                  ["accepted", "rejected"].contains(decision) else {
                 throw TenderError.database("Kiekio pakeitimo istorijoje trūksta duomenų.")
             }
             return try MaterialChangeHistory(id: id,
                 before: JSONDecoder().decode(TenderMaterial.self, from: Data(before.utf8)),
                 proposed: JSONDecoder().decode(TenderMaterial.self, from: Data(proposed.utf8)),
-                changedAt: changedAt)
+                changedAt: changedAt, decision: decision)
         }
     }
 
@@ -1731,6 +1770,10 @@ final class TenderStore: ObservableObject {
             try execute("ALTER TABLE fields ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 0;")
         }
         let materialColumns = Set(try query("PRAGMA table_info(materials);").compactMap { $0["name"] })
+        let historyColumns = Set(try query("PRAGMA table_info(material_change_history);").compactMap { $0["name"] })
+        if !historyColumns.contains("decision") {
+            try execute("ALTER TABLE material_change_history ADD COLUMN decision TEXT NOT NULL DEFAULT 'accepted';")
+        }
         if !materialColumns.contains("unit_selling_price") {
             try execute("ALTER TABLE materials ADD COLUMN unit_selling_price TEXT;")
         }
@@ -1769,6 +1812,9 @@ final class TenderStore: ObservableObject {
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,\(literal(now())));"
         )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(9,\(literal(now())));"
+        )
     }
 
     private func reload() throws {
@@ -1783,11 +1829,13 @@ final class TenderStore: ObservableObject {
             fields = []
             documents = []
             materials = []
+            materialChangeEvents = []
             requirements = []
             tasks = []
         }
         if let selectedTenderID {
             materials = try materials(for: selectedTenderID)
+            materialChangeEvents = try materialChangeHistory(tenderID: selectedTenderID)
             requirements = try requirements(for: selectedTenderID)
             tasks = try tasks(for: selectedTenderID)
         }
