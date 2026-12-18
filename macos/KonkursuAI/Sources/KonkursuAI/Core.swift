@@ -1329,7 +1329,7 @@ final class TenderStore: ObservableObject {
         }
     }
 
-    private func fieldHistories(for tenderID: String) throws -> [String: [FieldHistory]] {
+    func fieldHistories(for tenderID: String) throws -> [String: [FieldHistory]] {
         let rows = try query("""
             SELECT field_key,id,value,status,source_json,changed_at FROM field_history
             WHERE tender_id=\(literal(tenderID)) ORDER BY changed_at DESC;

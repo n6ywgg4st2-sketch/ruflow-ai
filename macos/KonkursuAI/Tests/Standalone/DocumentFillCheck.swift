@@ -320,6 +320,18 @@ struct DocumentFillCheck {
               detectedRequirements.contains(where: { $0.kind == .added && $0.requirement.title == "Garantija 36 mėnesiai" }) else {
             throw TenderError.unreadable("Neparodytas tikras išsaugotų reikalavimų pokytis.")
         }
+        guard let versionTenderRecord = store.tenders.first(where: { $0.id == versionTender }) else {
+            throw TenderError.database("Nerastas versijų scenarijaus konkursas.")
+        }
+        let versionDraft = try DraftProposalPackage.create(store: store, tender: versionTenderRecord, in: directory)
+        let versionDraftReport = try String(contentsOf: versionDraft.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
+        guard versionDraftReport.contains("Reikalavimas „Garantija 24 mėnesiai“"),
+              versionDraftReport.contains("naujoje versijoje nerastas | Garantija 24 mėnesiai"),
+              versionDraftReport.contains("galimai naujas | Garantija 36 mėnesiai"),
+              versionDraftReport.contains("ABC-123 → XYZ-99"),
+              versionDraftReport.contains("neįrodo pašalinimo") else {
+            throw TenderError.unreadable("Juodraščio patikroje nenurodyti reikalavimų pokyčiai ir jų neapibrėžtumas.")
+        }
         let failedVersionTender = try store.createTender(title: "Neperskaitytos naujos versijos testas")
         try "Sena skaitoma versija".write(to: latestVersionFile, atomically: true, encoding: .utf8)
         let superseded = try store.importDocument(tenderID: failedVersionTender, sourceURL: latestVersionFile,
@@ -337,6 +349,15 @@ struct DocumentFillCheck {
               !failedVersionRequirements.contains(where: { $0.source.documentID == superseded.id }),
               workflow.preparationProgress?.stage == .partial else {
             throw TenderError.unreadable("Neperskaičius naujos versijos panaudota sena versija arba sustabdyta nepriklausoma analizė.")
+        }
+        guard let failedVersionRecord = store.tenders.first(where: { $0.id == failedVersionTender }) else {
+            throw TenderError.database("Nerastas neperskaitytos versijos konkursas.")
+        }
+        let failedDraft = try DraftProposalPackage.create(store: store, tender: failedVersionRecord, in: directory)
+        let failedDraftReport = try String(contentsOf: failedDraft.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
+        guard failedDraftReport.contains("Neparuoštos naujausios dokumentų versijos (1)"),
+              failedDraftReport.contains("Naujausia_versija.csv, v2") else {
+            throw TenderError.unreadable("Juodraščio patikroje nepranešta apie neperskaitytą naujausią versiją.")
         }
         let costTender = try store.createTender(title: "Kiekio poveikio peržiūra")
         try "1 mineralinė vata lambda 0,035 100 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
@@ -368,6 +389,17 @@ struct DocumentFillCheck {
               saleImpact.old == 1200, saleImpact.new == 1800, saleImpact.difference == 600,
               try store.materials(for: costTender) == originalMaterials else {
             throw TenderError.unreadable("Versijų kiekio peržiūra neteisingai apskaičiavo poveikį arba pakeitė duomenis.")
+        }
+        guard let costTenderRecord = store.tenders.first(where: { $0.id == costTender }) else {
+            throw TenderError.database("Nerastas kiekio scenarijaus konkursas.")
+        }
+        let beforeChangeDraft = try DraftProposalPackage.create(store: store, tender: costTenderRecord, in: directory)
+        let beforeChangeReport = try String(contentsOf: beforeChangeDraft.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
+        guard beforeChangeReport.contains("Senesniais šaltiniais pagrįsti duomenys (1)"),
+              beforeChangeReport.contains("Peržiūrėtini medžiagų pokyčiai (1)"),
+              beforeChangeReport.contains("kiekis: 100 → 150"),
+              beforeChangeReport.contains("JUODRAŠTIS") else {
+            throw TenderError.unreadable("Juodraščio patikroje nenurodytas senas šaltinis ar kiekio pakeitimas.")
         }
         var removedCandidate = oldCostMaterial
         removedCandidate.id = UUID().uuidString
@@ -530,6 +562,13 @@ struct DocumentFillCheck {
             materials: accepted + changeHistory.filter { $0.decision != "rejected" && $0.restoredAt == nil }.map(\.before)
         ).isEmpty else {
             throw TenderError.unreadable("Priimtas kiekio pakeitimas neturi atrodyti kaip nauja pozicija.")
+        }
+        let afterChangeDraft = try DraftProposalPackage.create(store: store, tender: costTenderRecord, in: directory)
+        let afterChangeReport = try String(contentsOf: afterChangeDraft.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
+        guard afterChangeReport.contains("Senesniais šaltiniais pagrįsti duomenys (0)"),
+              afterChangeReport.contains("Peržiūrėtini medžiagų pokyčiai (0)"),
+              afterChangeReport.contains("Pozicijos be patvirtintos pardavimo kainos, kiekio arba valiutos (1)") else {
+            throw TenderError.unreadable("Po pakeitimo priėmimo juodraščio patikra neatnaujinta arba neprašoma patvirtinti kainos.")
         }
         updatedMaterial.sellingPriceConfirmed = true
         try store.saveMaterials([updatedMaterial], tenderID: costTender, confirmSellingPrices: true)

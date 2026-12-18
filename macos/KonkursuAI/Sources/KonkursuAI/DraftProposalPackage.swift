@@ -126,11 +126,58 @@ enum DraftProposalPackage {
             }
             let missingText = missingPrices.map { "\($0.position ?? "–") | \($0.name)" }.joined(separator: "\n")
             let conflictText = conflicts.map(\.label).joined(separator: "\n")
+            let latestDocuments = Dictionary(grouping: documents, by: \.filename).values.compactMap {
+                $0.max(by: { $0.version < $1.version })
+            }
+            let latestIDs = Set(latestDocuments.map(\.id))
+            let olderIDs = Set(documents.map(\.id)).subtracting(latestIDs)
+            let unreadyDocuments = latestDocuments.filter { $0.status != .ready }
+                .sorted { $0.filename < $1.filename }
+            func sourceLabel(_ evidence: Evidence) -> String {
+                "\(evidence.filename), v\(evidence.version.map(String.init) ?? "?"), \(evidence.location)"
+            }
+            let staleFields = fields.compactMap { field -> String? in
+                guard field.status != .rejected, let source = field.source,
+                      source.documentID.map(olderIDs.contains) == true else { return nil }
+                return "Laukas „\(field.label)“ | \(sourceLabel(source))"
+            }
+            let staleMaterials = materials.compactMap { item -> String? in
+                guard item.status != .rejected, let source = item.source,
+                      source.documentID.map(olderIDs.contains) == true else { return nil }
+                return "Pozicija „\(item.name)“ | \(sourceLabel(source))"
+            }
+            let staleRequirements = requirements.filter {
+                $0.status != .rejected && $0.source.documentID.map(olderIDs.contains) == true
+            }.map { "Reikalavimas „\($0.title)“ | \(sourceLabel($0.source))" }
+            let staleLines = (staleFields + staleMaterials + staleRequirements).sorted()
+            let materialChanges = MaterialVersionChange.find(documents: documents, materials: materials)
+            let changeLines = materialChanges.map {
+                "\($0.new.source?.filename ?? "Dokumentas nežinomas") | pozicija \($0.old.position ?? "–") | \($0.old.name) | kiekis: \($0.old.quantity ?? "nežinomas") → \($0.new.quantity ?? "nežinomas") | specifikacija: \($0.old.specification) → \($0.new.specification)"
+            }
+            let requirementChanges = RequirementVersionChange.find(documents: documents, requirements: requirements)
+            let requirementChangeLines = requirementChanges.map {
+                "\($0.document.filename), v\($0.document.version) | \($0.kind == .added ? "galimai naujas" : "naujoje versijoje nerastas") | \($0.requirement.title)"
+            }
+            let fieldChanges = FieldVersionChange.find(fields: fields, documents: documents,
+                                                        history: try store.fieldHistories(for: tender.id))
+            let fieldChangeLines = fieldChanges.map {
+                "\($0.current.evidence.filename) | \($0.field.label) | \($0.previous.value) → \($0.current.value)"
+            }
             try write(warning
                       + "Pozicijos be patvirtintos pardavimo kainos, kiekio arba valiutos (\(missingPrices.count)):\n\(missingText)\n"
                       + "\nKonfliktuojantys laukai (\(conflicts.count)):\n\(conflictText)\n"
                       + "\nNeužpildyti arba nepatvirtinti laukai (\(unreviewedFields.count)):\n"
                       + unreviewedFields.map(\.label).joined(separator: "\n") + "\n"
+                      + "\nNeparuoštos naujausios dokumentų versijos (\(unreadyDocuments.count)):\n"
+                      + unreadyDocuments.map { "\($0.filename), v\($0.version)" }.joined(separator: "\n") + "\n"
+                      + "\nSenesniais šaltiniais pagrįsti duomenys (\(staleLines.count)):\n"
+                      + staleLines.joined(separator: "\n") + "\n"
+                      + "\nPeržiūrėtini medžiagų pokyčiai (\(materialChanges.count)):\n"
+                      + changeLines.joined(separator: "\n") + "\n"
+                      + "\nAptikti laukų pokyčiai (\(fieldChanges.count)):\n"
+                      + fieldChangeLines.joined(separator: "\n") + "\n"
+                      + "\nGalimi reikalavimų pokyčiai (\(requirementChanges.count)); jų nebuvimas naujoje ištraukoje neįrodo pašalinimo:\n"
+                      + requirementChangeLines.joined(separator: "\n") + "\n"
                       + "\nFormų užpildymas, įmonės atitiktis, dokumentų galiojimas ir sumų sutapimas automatiškai nepatikrinti.\n",
                       "07_Trukstami_duomenys/Patikros.txt")
             try write(warning + "Užsakovo dokumentai automatiškai nesukuriami. Kopijas užpildykite ir patikrinkite atskirai.\n",
