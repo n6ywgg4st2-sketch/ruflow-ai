@@ -457,6 +457,37 @@ struct DocumentFillCheck {
             try store.restoreMaterialQuantityChange(tenderID: costTender, historyID: acceptedHistory.id)
             throw TenderError.unreadable("To paties sprendimo negalima atšaukti du kartus.")
         } catch TenderError.invalidInput { }
+        let autoTender = try store.createTender(title: "Nepatvirtinto kiekio atnaujinimas")
+        try oldPage.text.write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let autoOldDocument = try store.importDocument(tenderID: autoTender, sourceURL: latestVersionFile,
+                                                        pages: [oldPage], status: .ready)
+        try newPage.text.write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let autoNewDocument = try store.importDocument(tenderID: autoTender, sourceURL: latestVersionFile,
+                                                        pages: [newPage], status: .ready)
+        let autoOld = TenderMaterial(id: UUID().uuidString, tenderID: autoTender, lot: nil, position: "1",
+            name: "mineralinė vata", specification: "lambda 0,035", quantity: "100", unit: "m2", unitCost: nil,
+            currency: nil, vatRate: nil, status: .suggested,
+            source: Evidence(documentID: autoOldDocument.id, filename: autoOldDocument.filename, version: 1,
+                             location: oldPage.location, quote: oldPage.text))
+        let autoCandidate = MaterialCandidate(lot: nil, position: "1", name: autoOld.name,
+                                               specification: autoOld.specification, quantity: "150", unit: "m2",
+                                               location: newPage.location, quote: newPage.text)
+        try store.saveMaterials([autoOld], tenderID: autoTender)
+        try store.saveMaterialSuggestions([autoCandidate], documentID: autoNewDocument.id)
+        let autoItems = try store.materials(for: autoTender)
+        let autoHistory = try store.materialChangeHistory(tenderID: autoTender)
+        guard autoItems.count == 1, autoItems[0].id == autoOld.id, autoItems[0].quantity == "150",
+              autoItems[0].status == .suggested, autoItems[0].source?.documentID == autoNewDocument.id,
+              autoHistory.count == 1, autoHistory[0].decision == "auto_updated" else {
+            throw TenderError.database("Nepatvirtintas kiekis neatnaujintas arba neišsaugota jo istorija.")
+        }
+        try store.restoreMaterialQuantityChange(tenderID: autoTender, historyID: autoHistory[0].id)
+        try store.saveMaterialSuggestions([autoCandidate], documentID: autoNewDocument.id)
+        guard try store.materials(for: autoTender).contains(where: { $0.id == autoOld.id && $0.quantity == "100" }),
+              try store.materialChangeHistory(tenderID: autoTender).count == 1 else {
+            throw TenderError.database("Pakartotinė analizė perrašė naudotojo atšauktą automatinį pakeitimą.")
+        }
+        print("GERAI: nepatvirtintas kiekis atnaujintas automatiškai; naudotojo atšaukimas išsaugotas")
         print("GERAI: patvirtintas kiekio pokytis įrašytas atomiškai, istorija išsaugota, o pardavimo kainą reikia patvirtinti iš naujo")
         print("GERAI: versijų peržiūra parodo 1000 → 1500 savikainą ir 1200 → 1800 pardavimo prognozę nepakeisdama patvirtintų duomenų")
         print("GERAI: analizuojama tik naujausia dokumento versija, senas patvirtintas reikalavimas išsaugomas ir pažymimas peržiūrai")

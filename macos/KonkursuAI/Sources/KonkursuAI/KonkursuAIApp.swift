@@ -224,7 +224,7 @@ private struct TenderDashboard: View {
             }
             Button("Grįžti", role: .cancel) { quantityDecisionToRestore = nil }
         } message: { event in
-            Text(event.decision == "accepted"
+            Text(event.decision != "rejected"
                  ? "Bus grąžintas ankstesnis kiekis \(event.before.quantity ?? "–") ir naujas pasiūlymas peržiūrai. Pardavimo kainą reikės patvirtinti iš naujo; senas šaltinis liks pasenęs."
                  : "Atmestas pasiūlymas bus grąžintas peržiūrai. Ankstesnės reikšmės nesikeis.")
         }
@@ -450,7 +450,7 @@ private struct TenderDashboard: View {
                 Text("Sprendimų istorija").font(.subheadline.weight(.medium))
                 ForEach(store.materialChangeEvents) { event in
                     HStack {
-                        Text("\(event.changedAt) · \(event.before.source?.filename ?? "Dokumentas") · pozicija \(event.before.position ?? "–") · \(event.before.quantity ?? "–") → \(event.proposed.quantity ?? "–") · \(event.decision == "accepted" ? "priimta" : "atmesta")\(event.restoredAt == nil ? "" : " · sprendimas atšauktas")")
+                        Text("\(event.changedAt) · \(event.before.source?.filename ?? "Dokumentas") · pozicija \(event.before.position ?? "–") · \(event.before.quantity ?? "–") → \(event.proposed.quantity ?? "–") · \(event.decision == "accepted" ? "priimta" : event.decision == "rejected" ? "atmesta" : "atnaujinta automatiškai")\(event.restoredAt == nil ? "" : " · sprendimas atšauktas")")
                         if let source = event.proposed.source {
                             Button("Šaltinis") { selectedEvidence = source }
                         }

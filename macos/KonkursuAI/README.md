@@ -162,7 +162,9 @@ dviejų paskutinių versijų medžiagas, pateikia šaltinius bei kiekio poveikio
 prognozę be PVM, jei prekė, specifikacija ir vienetas nepasikeitė. Tokį
 kiekio pakeitimą galima priimti atskirai po patvirtinimo: ankstesnė reikšmė
 ir pasiūlymas išsaugomi SQLite istorijoje, o pardavimo kainą reikia patvirtinti
-iš naujo. Pasiūlymą galima atmesti: ankstesnė reikšmė nekeičiama, bet jos
+iš naujo. Vienareikšmiai susietų dar nepatvirtintų ir neįkainotų pasiūlymų
+kiekis gali būti atnaujintas automatiškai; naudotojo atšauktas ar atmestas
+pakeitimas pakartotinai automatiškai netaikomas. Pasiūlymą galima atmesti: ankstesnė reikšmė nekeičiama, bet jos
 seną šaltinį vis tiek būtina peržiūrėti. Priėmimas ir atmetimas rodomi
 sprendimų istorijoje. Sprendimą galima atšaukti, tik jei susijusios pozicijos
 vėliau nepakeistos ir dokumento versija tebėra naujausia. Grąžinus ankstesnį

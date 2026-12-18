@@ -99,14 +99,22 @@ struct MaterialVersionChange: Identifiable {
         old.name == new.name && old.specification == new.specification && old.unit == new.unit
     }
 
+    private static func hasNoPricing(_ item: TenderMaterial) -> Bool {
+        item.unitCost == nil && item.unitSellingPrice == nil && !item.sellingPriceConfirmed &&
+            item.currency == nil && item.vatRate == nil && item.laborCost == nil &&
+            item.transportCost == nil && item.additionalCost == nil && item.overheadCost == nil &&
+            item.riskReserve == nil && item.markupPercent == nil
+    }
+
+    var canAutoUpdateQuantity: Bool {
+        canAcceptQuantity && old.status == .suggested && Self.hasNoPricing(old)
+    }
+
     var canAcceptQuantity: Bool {
         sameProduct && old.quantity != new.quantity && old.tenderID == new.tenderID &&
             old.quantity.flatMap(CostCalculator.parseDecimal).map { $0 > 0 } == true &&
             new.quantity.flatMap(CostCalculator.parseDecimal).map { $0 > 0 } == true &&
-            new.status == .suggested && new.unitCost == nil && new.unitSellingPrice == nil &&
-            !new.sellingPriceConfirmed && new.currency == nil && new.vatRate == nil &&
-            new.laborCost == nil && new.transportCost == nil && new.additionalCost == nil &&
-            new.overheadCost == nil && new.riskReserve == nil && new.markupPercent == nil
+            new.status == .suggested && Self.hasNoPricing(new)
     }
 
     func impact(unitPrice: Decimal?) -> (old: Decimal, new: Decimal, difference: Decimal)? {
@@ -795,6 +803,16 @@ final class TenderStore: ObservableObject {
             )
         }
         try saveMaterials(items, tenderID: tenderID)
+        let current = try materials(for: tenderID)
+        let changes = MaterialVersionChange.find(documents: try documents(for: tenderID), materials: current)
+        let reviewed = try materialChangeHistory(tenderID: tenderID)
+        for change in changes where change.new.source?.documentID == documentID && change.canAutoUpdateQuantity {
+            if reviewed.contains(where: {
+                $0.before.id == change.old.id && $0.proposed.id == change.new.id &&
+                    ($0.decision == "rejected" || $0.restoredAt != nil)
+            }) { continue }
+            try applyMaterialQuantityChange(change, automatic: true)
+        }
     }
 
     func deleteMaterial(_ id: String) throws {
@@ -803,7 +821,11 @@ final class TenderStore: ObservableObject {
     }
 
     func acceptMaterialQuantityChange(_ preview: MaterialVersionChange) throws {
-        guard preview.canAcceptQuantity, let source = preview.new.source,
+        try applyMaterialQuantityChange(preview, automatic: false)
+    }
+
+    private func applyMaterialQuantityChange(_ preview: MaterialVersionChange, automatic: Bool) throws {
+        guard preview.canAcceptQuantity, (!automatic || preview.canAutoUpdateQuantity), let source = preview.new.source,
               let newDocumentID = source.documentID, let quantity = preview.new.quantity else {
             throw TenderError.invalidInput("Galima patvirtinti tik vienareikšmį kiekio pokytį be kitų prekės ar kainos pakeitimų.")
         }
@@ -827,9 +849,10 @@ final class TenderStore: ObservableObject {
             let proposed = String(decoding: try JSONEncoder().encode(preview.new), as: UTF8.self)
             let encodedSource = String(decoding: try JSONEncoder().encode(source), as: UTF8.self)
             try execute("""
-                INSERT INTO material_change_history(id,tender_id,material_id,before_json,proposal_json,changed_at)
+                INSERT INTO material_change_history(id,tender_id,material_id,before_json,proposal_json,changed_at,decision)
                 VALUES(\(literal(UUID().uuidString)),\(literal(tenderID)),\(literal(preview.old.id)),
-                       \(literal(before)),\(literal(proposed)),\(literal(now())));
+                       \(literal(before)),\(literal(proposed)),\(literal(now())),
+                       \(literal(automatic ? "auto_updated" : "accepted")));
                 UPDATE materials SET quantity=\(literal(quantity)),source_json=\(literal(encodedSource)),
                                      selling_price_confirmed=0
                 WHERE id=\(literal(preview.old.id)) AND tender_id=\(literal(tenderID));
@@ -891,7 +914,7 @@ final class TenderStore: ObservableObject {
             """).map { row in
             guard let id = row["id"], let before = row["before_json"], let proposed = row["proposal_json"],
                   let changedAt = row["changed_at"], let decision = row["decision"],
-                  ["accepted", "rejected"].contains(decision) else {
+                  ["accepted", "rejected", "auto_updated"].contains(decision) else {
                 throw TenderError.database("Kiekio pakeitimo istorijoje trūksta duomenų.")
             }
             return try MaterialChangeHistory(id: id,
@@ -927,7 +950,7 @@ final class TenderStore: ObservableObject {
                 throw TenderError.invalidInput("Ankstesnė pozicija nebeegzistuoja.")
             }
             var expected = event.before
-            if event.decision == "accepted" {
+            if event.decision == "accepted" || event.decision == "auto_updated" {
                 expected.quantity = event.proposed.quantity
                 expected.source = proposedSource
                 expected.sellingPriceConfirmed = live.sellingPriceConfirmed
