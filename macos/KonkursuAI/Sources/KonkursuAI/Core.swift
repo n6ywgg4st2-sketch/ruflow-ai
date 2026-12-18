@@ -60,6 +60,11 @@ struct FieldVersionChange: Identifiable {
     let previous: FieldCandidate
     let current: FieldCandidate
     var id: String { "\(field.key):\(previous.evidence.documentID ?? ""):\(current.evidence.documentID ?? "")" }
+    var canAccept: Bool {
+        field.status != .conflict && field.status != .rejected &&
+            field.value == previous.value && field.source == previous.evidence &&
+            field.candidates.contains(current)
+    }
 
     static func find(fields: [TenderField], documents: [DocumentRecord],
                      history: [String: [FieldHistory]] = [:]) -> [FieldVersionChange] {
@@ -1360,6 +1365,53 @@ final class TenderStore: ObservableObject {
             status: .confirmed,
             source: candidate.evidence
         )
+    }
+
+    func acceptFieldVersionChange(_ preview: FieldVersionChange, tenderID: String) throws {
+        guard selectedTenderID == tenderID, preview.canAccept else {
+            throw TenderError.invalidInput("Lauko pakeitimo patvirtinti negalima.")
+        }
+        try execute("BEGIN IMMEDIATE;")
+        do {
+            let documents = try documents(for: tenderID)
+            let currentFields = try fields(for: tenderID)
+            guard let field = currentFields.first(where: { $0.key == preview.field.key }),
+                  field == preview.field,
+                  let change = FieldVersionChange.find(fields: [field], documents: documents,
+                                                        history: try fieldHistories(for: tenderID))
+                    .first(where: { $0.id == preview.id }),
+                  change.canAccept, change.previous.value == preview.previous.value,
+                  change.previous.evidence == preview.previous.evidence,
+                  change.current == preview.current,
+                  let sourceID = change.current.evidence.documentID,
+                  let document = documents.first(where: { $0.id == sourceID && $0.status == .ready }),
+                  document.filename == change.current.evidence.filename,
+                  document.version == change.current.evidence.version,
+                  documents.filter({ $0.filename == document.filename }).allSatisfy({ $0.version <= document.version }),
+                  try pages(for: sourceID).contains(where: {
+                      $0.location == change.current.evidence.location &&
+                          $0.text.contains(change.current.evidence.quote)
+                  }),
+                  !change.current.evidence.quote.isEmpty,
+                  try Self.quoteSupports(value: change.current.value, dataType: field.dataType,
+                                         quote: change.current.evidence.quote) else {
+                throw TenderError.invalidInput("Lauko pasiūlymas paseno arba jo šaltinio patikrinti nepavyko.")
+            }
+            var updated = field
+            updated.value = change.current.value
+            updated.status = .confirmed
+            updated.source = change.current.evidence
+            updated.candidates.removeAll { $0.value == change.current.value }
+            try saveField(updated, tenderID: tenderID)
+            try execute("COMMIT;")
+        } catch {
+            let original = error
+            do { try execute("ROLLBACK;") }
+            catch { throw TenderError.database("Lauko pakeitimo klaida: \(original.localizedDescription). Nepavyko atšaukti transakcijos: \(error.localizedDescription)") }
+            throw original
+        }
+        do { try reload() }
+        catch { throw TenderError.database("Lauko pakeitimas įrašytas, bet nepavyko atnaujinti rodinio: \(error.localizedDescription)") }
     }
 
     func rejectCandidate(_ field: TenderField) throws {

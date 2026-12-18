@@ -178,6 +178,9 @@ pasiūlymai rodomi, jei abiejose versijose yra po vieną skirtingą to paties
 lauko reikšmę. Ankstesnės automatiškai pakeistų nepatvirtintų laukų reikšmės
 taip pat paimamos iš istorijos; jei vienoje versijoje aptinkamos kelios
 skirtingos reikšmės, pora nerodoma kaip vienareikšmis pakeitimas.
+Vienareikšmį laukui pasiūlytą pakeitimą galima patvirtinti pakeitimų centre:
+prieš įrašant dar kartą tikrinama lauko būsena, naujausia dokumento versija
+ir citata, o ankstesnė reikšmė išsaugoma istorijoje.
 Priminimai automatiškai neatnaujinami, o galutinė pasiūlymo
 patikra dar neįgyvendinta.
 Vidinio juodraščio patikrų faile papildomai išvardijami neparuošti naujausi

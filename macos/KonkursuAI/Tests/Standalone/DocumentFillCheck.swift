@@ -237,7 +237,7 @@ struct DocumentFillCheck {
         let latestVersionFile = file("Naujausia_versija.csv")
         try "Senas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
         let versionPage = SourcePage(locationType: "row", location: "Eilutė 1",
-                                     text: "Būtinas sertifikatas. Garantija 24 mėnesiai. Pirkimo numeris ABC-123.")
+                                     text: "Būtinas sertifikatas. Garantija 24 mėnesiai. Pirkimo numeris ABC-123. Organizatorius Alfa.")
         let oldVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
                                                    pages: [versionPage], status: .ready)
         store.selectTender(versionTender)
@@ -248,8 +248,16 @@ struct DocumentFillCheck {
         try store.saveSuggestions([
             FieldSuggestion(key: "pirkimo_numeris", documentID: oldVersion.id, pages: [versionPage],
                             candidates: [SuggestionCandidate(value: "ABC-123", location: versionPage.location,
-                                                             quote: "Pirkimo numeris ABC-123.")])
+                                                             quote: "Pirkimo numeris ABC-123.")]),
+            FieldSuggestion(key: "organizatorius", documentID: oldVersion.id, pages: [versionPage],
+                            candidates: [SuggestionCandidate(value: "Alfa", location: versionPage.location,
+                                                             quote: "Organizatorius Alfa.")])
         ], tenderID: versionTender)
+        guard let oldOrganizer = store.fields.first(where: { $0.key == "organizatorius" }),
+              oldOrganizer.value == "Alfa" else {
+            throw TenderError.database("Nerastas senasis organizatorius.")
+        }
+        try store.updateField(oldOrganizer, value: "Alfa", status: .confirmed)
         try store.saveRequirementSuggestions([
             RequirementCandidate(lot: nil, title: "Būtinas sertifikatas",
                                  location: versionPage.location, quote: "Būtinas sertifikatas."),
@@ -264,13 +272,16 @@ struct DocumentFillCheck {
         try store.markRequirementReviewed(oldWarranty, reviewed: true)
         try "Naujas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
         let newerVersionPage = SourcePage(locationType: "row", location: "Eilutė 1",
-                                          text: "Būtinas sertifikatas. Garantija 36 mėnesiai. Pirkimo numeris XYZ-99.")
+                                          text: "Būtinas sertifikatas. Garantija 36 mėnesiai. Pirkimo numeris XYZ-99. Organizatorius Beta.")
         let newVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
                                                    pages: [newerVersionPage], status: .ready)
         try store.saveSuggestions([
             FieldSuggestion(key: "pirkimo_numeris", documentID: newVersion.id, pages: [newerVersionPage],
                             candidates: [SuggestionCandidate(value: "XYZ-99", location: newerVersionPage.location,
-                                                             quote: "Pirkimo numeris XYZ-99.")])
+                                                             quote: "Pirkimo numeris XYZ-99.")]),
+            FieldSuggestion(key: "organizatorius", documentID: newVersion.id, pages: [newerVersionPage],
+                            candidates: [SuggestionCandidate(value: "Beta", location: newerVersionPage.location,
+                                                             quote: "Organizatorius Beta.")])
         ], tenderID: versionTender)
         let updatedField = try store.fields(forTenderID: versionTender).first { $0.key == "pirkimo_numeris" }
         guard updatedField?.value == "XYZ-99", updatedField?.status == .suggested else {
@@ -294,6 +305,35 @@ struct DocumentFillCheck {
                                        history: ambiguousHistory).contains(where: { $0.field.key == "pirkimo_numeris" }) else {
             throw TenderError.unreadable("Dviprasmiškos istorijos reikšmės neturi būti automatiškai suporuotos.")
         }
+        guard let organizerChange = savedChanges.first(where: { $0.field.key == "organizatorius" }),
+              organizerChange.canAccept, organizerChange.field.value == "Alfa",
+              organizerChange.field.status == .confirmed else {
+            throw TenderError.unreadable("Patvirtintas laukas buvo pakeistas be naudotojo sprendimo.")
+        }
+        try store.updateInstruction(organizerChange.field, instruction: "Pakeista instrukcija", dataType: organizerChange.field.dataType)
+        do {
+            try store.acceptFieldVersionChange(organizerChange, tenderID: versionTender)
+            throw TenderError.unreadable("Pasikeitus laukui pasenusi peržiūra neturėjo būti priimta.")
+        } catch TenderError.invalidInput { }
+        guard let changedOrganizer = store.fields.first(where: { $0.key == "organizatorius" }),
+              changedOrganizer.value == "Alfa", changedOrganizer.status == .confirmed else {
+            throw TenderError.unreadable("Atmetus pasenusią peržiūrą pasikeitė patvirtintas laukas.")
+        }
+        try store.updateInstruction(changedOrganizer, instruction: organizerChange.field.instruction,
+                                    dataType: organizerChange.field.dataType)
+        try store.acceptFieldVersionChange(organizerChange, tenderID: versionTender)
+        guard let updatedOrganizer = store.fields.first(where: { $0.key == "organizatorius" }),
+              updatedOrganizer.value == "Beta", updatedOrganizer.status == .confirmed,
+              updatedOrganizer.source?.documentID == newVersion.id,
+              try store.fieldHistory(for: "organizatorius", tenderID: versionTender).contains(where: {
+                  $0.value == "Alfa" && $0.status == .confirmed && $0.source?.documentID == oldVersion.id
+              }) else {
+            throw TenderError.unreadable("Lauko pakeitimas neįrašytas su šaltiniu ir ankstesne patvirtinta reikšme.")
+        }
+        do {
+            try store.acceptFieldVersionChange(organizerChange, tenderID: versionTender)
+            throw TenderError.unreadable("Pasenusi lauko peržiūra neturėjo būti priimta pakartotinai.")
+        } catch TenderError.invalidInput { }
         try store.saveRequirementSuggestions([
             RequirementCandidate(lot: nil, title: "Garantija 36 mėnesiai",
                                  location: newerVersionPage.location, quote: "Garantija 36 mėnesiai.")

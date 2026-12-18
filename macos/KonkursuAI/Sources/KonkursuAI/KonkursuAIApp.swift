@@ -69,6 +69,7 @@ private struct TenderDashboard: View {
     @State private var isCreatingField = false
     @State private var selectedEvidence: Evidence?
     @State private var quantityChangeToConfirm: MaterialVersionChange?
+    @State private var fieldChangeToConfirm: FieldVersionChange?
     @State private var quantityChangeToReject: MaterialVersionChange?
     @State private var quantityDecisionToRestore: MaterialChangeHistory?
     @State private var chatQuestion = ""
@@ -468,6 +469,9 @@ private struct TenderDashboard: View {
                         HStack {
                             Button("Ankstesnis šaltinis") { selectedEvidence = change.previous.evidence }
                             Button("Naujas šaltinis") { selectedEvidence = change.current.evidence }
+                            if change.canAccept {
+                                Button("Priimti reikšmę…") { fieldChangeToConfirm = change }
+                            }
                         }
                     }.font(.caption)
                 }
@@ -499,6 +503,23 @@ private struct TenderDashboard: View {
                     }.font(.caption)
                 }
             }
+        }
+        .alert("Patvirtinti lauko pakeitimą?", isPresented: Binding(
+            get: { fieldChangeToConfirm != nil },
+            set: { if !$0 { fieldChangeToConfirm = nil } }
+        ), presenting: fieldChangeToConfirm) { change in
+            Button("Patvirtinti reikšmę") {
+                do {
+                    guard let tenderID = store.selectedTenderID else {
+                        throw TenderError.invalidInput("Pirmiausia pasirinkite konkursą.")
+                    }
+                    try store.acceptFieldVersionChange(change, tenderID: tenderID)
+                } catch { store.setError(error) }
+                fieldChangeToConfirm = nil
+            }
+            Button("Atšaukti", role: .cancel) { fieldChangeToConfirm = nil }
+        } message: { change in
+            Text("„\(change.field.label)“: \(change.previous.value) → \(change.current.value). Ankstesnė reikšmė išsaugoma istorijoje. Priminimai ir dokumentų kopijos automatiškai neatnaujinami.")
         }
     }
 
