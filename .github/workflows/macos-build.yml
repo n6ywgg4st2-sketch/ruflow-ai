@@ -164,7 +164,7 @@ jobs:
         run: |
           set -o pipefail
           "$PACKAGE/scripts/package-dmg.sh" "$GITHUB_WORKSPACE/dist" 2>&1 | tee BuildLogs/build.log
-          lipo -verify_arch arm64 dist/KonkursuAI.app/Contents/MacOS/KonkursuAI
+          lipo dist/KonkursuAI.app/Contents/MacOS/KonkursuAI -verify_arch arm64
           ditto -c -k --sequesterRsrc --keepParent dist/KonkursuAI.app dist/KonkursuAI-arm64.zip
           {
             echo "Build variantas: $VARIANT."
