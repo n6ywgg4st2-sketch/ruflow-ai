@@ -406,11 +406,14 @@ private struct TenderDashboard: View {
 
     private var changesSection: some View {
         let changes = MaterialVersionChange.find(documents: store.documents, materials: store.materials)
+        let historical = store.materialChangeEvents.filter { $0.decision != "rejected" && $0.restoredAt == nil }
+            .map(\.before)
+        let inventoryChanges = MaterialInventoryChange.find(documents: store.documents, materials: store.materials + historical)
         return VStack(alignment: .leading, spacing: 8) {
             Text("Pakeitimų centras").font(.headline)
-            Text("Palygintos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Pridėjimai ir pašalinimai dar netikrinami. Sumos – peržiūros prognozė be PVM, ne patvirtinta sąmata; duomenys keičiami tik patvirtinus.")
+            Text("Lyginamos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Galimi pridėjimai ir pašalinimai turi būti patikrinti dokumente: ištraukimas gali būti nepilnas. Sumos – prognozė be PVM, ne patvirtinta sąmata.")
                 .font(.caption).foregroundStyle(.secondary)
-            if changes.isEmpty {
+            if changes.isEmpty && inventoryChanges.isEmpty {
                 Text("Palyginamų pozicijų pakeitimų nerasta; tai neįrodo, kad dokumentai nepasikeitė.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -445,6 +448,14 @@ private struct TenderDashboard: View {
                 .padding(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            }
+            ForEach(inventoryChanges) { change in
+                HStack {
+                    Text("\(change.document.filename) · v\(change.document.version) · pozicija \(change.material.position ?? "–") · \(change.kind == .added ? "galimai pridėta" : "naujoje versijoje nerasta"): \(change.material.name). Būtina patikrinti šaltinį.")
+                    if let source = change.material.source {
+                        Button("Šaltinis") { selectedEvidence = source }
+                    }
+                }.font(.caption)
             }
             if !store.materialChangeEvents.isEmpty {
                 Text("Sprendimų istorija").font(.subheadline.weight(.medium))

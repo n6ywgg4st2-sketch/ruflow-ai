@@ -314,6 +314,25 @@ struct DocumentFillCheck {
               try store.materials(for: costTender) == originalMaterials else {
             throw TenderError.unreadable("Versijų kiekio peržiūra neteisingai apskaičiavo poveikį arba pakeitė duomenis.")
         }
+        var removedCandidate = oldCostMaterial
+        removedCandidate.id = UUID().uuidString
+        removedCandidate.position = "2"
+        var addedCandidate = newCostMaterial
+        addedCandidate.id = UUID().uuidString
+        addedCandidate.position = "3"
+        var ambiguous = newCostMaterial
+        ambiguous.id = UUID().uuidString
+        ambiguous.position = "4"
+        var ambiguousDuplicate = ambiguous
+        ambiguousDuplicate.id = UUID().uuidString
+        let inventoryChanges = MaterialInventoryChange.find(
+            documents: try store.documents(for: costTender),
+            materials: originalMaterials + [removedCandidate, addedCandidate, ambiguous, ambiguousDuplicate])
+        guard inventoryChanges.count == 2,
+              inventoryChanges.contains(where: { $0.kind == .removed && $0.material.id == removedCandidate.id }),
+              inventoryChanges.contains(where: { $0.kind == .added && $0.material.id == addedCandidate.id }) else {
+            throw TenderError.unreadable("Galimi pridėjimai, pašalinimai arba nevienareikšmiai atitikmenys nustatyti neteisingai.")
+        }
         var changedSpecification = newCostMaterial
         changedSpecification.specification = "100 mm"
         let changedProduct = MaterialVersionChange(old: oldCostMaterial, new: changedSpecification)
@@ -416,6 +435,12 @@ struct DocumentFillCheck {
               acceptedHistory.proposed.quantity == "150",
               changeHistory.contains(where: { $0.decision == "rejected" }) else {
             throw TenderError.database("Kiekio patvirtinimas neapsaugojo kainos ar neišsaugojo istorijos.")
+        }
+        guard MaterialInventoryChange.find(
+            documents: try store.documents(for: costTender),
+            materials: accepted + changeHistory.filter { $0.decision != "rejected" && $0.restoredAt == nil }.map(\.before)
+        ).isEmpty else {
+            throw TenderError.unreadable("Priimtas kiekio pakeitimas neturi atrodyti kaip nauja pozicija.")
         }
         updatedMaterial.sellingPriceConfirmed = true
         try store.saveMaterials([updatedMaterial], tenderID: costTender, confirmSellingPrices: true)

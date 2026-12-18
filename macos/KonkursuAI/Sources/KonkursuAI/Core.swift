@@ -90,6 +90,12 @@ struct MaterialCandidate: Codable, Equatable {
     var quote: String
 }
 
+private func materialVersionKey(_ material: TenderMaterial) -> String? {
+    guard let position = material.position?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !position.isEmpty else { return nil }
+    return (material.lot ?? "").trimmingCharacters(in: .whitespacesAndNewlines) + "\u{1f}" + position
+}
+
 struct MaterialVersionChange: Identifiable {
     var id: String { "\(old.id):\(new.id)" }
     let old: TenderMaterial
@@ -136,13 +142,8 @@ struct MaterialVersionChange: Identifiable {
             guard oldDocument.status == .ready, newDocument.status == .ready else { continue }
             let oldMaterials = materials.filter { $0.source?.documentID == oldDocument.id && $0.status != .rejected }
             let newMaterials = materials.filter { $0.source?.documentID == newDocument.id && $0.status != .rejected }
-            func key(_ material: TenderMaterial) -> String? {
-                guard let position = material.position?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !position.isEmpty else { return nil }
-                return (material.lot ?? "").trimmingCharacters(in: .whitespacesAndNewlines) + "\u{1f}" + position
-            }
-            let oldGroups = Dictionary(grouping: oldMaterials.filter { key($0) != nil }, by: { key($0)! })
-            let newGroups = Dictionary(grouping: newMaterials.filter { key($0) != nil }, by: { key($0)! })
+            let oldGroups = Dictionary(grouping: oldMaterials.filter { materialVersionKey($0) != nil }, by: { materialVersionKey($0)! })
+            let newGroups = Dictionary(grouping: newMaterials.filter { materialVersionKey($0) != nil }, by: { materialVersionKey($0)! })
             for position in oldGroups.keys.sorted() {
                 guard let old = oldGroups[position], old.count == 1,
                       let new = newGroups[position], new.count == 1 else { continue }
@@ -164,6 +165,38 @@ struct MaterialChangeHistory: Identifiable {
     let changedAt: String
     let decision: String
     let restoredAt: String?
+}
+
+struct MaterialInventoryChange: Identifiable {
+    enum Kind { case added, removed }
+    let kind: Kind
+    let material: TenderMaterial
+    let document: DocumentRecord
+    var id: String { "\(kind == .added ? "added" : "removed"):\(material.id):\(document.id)" }
+
+    static func find(documents: [DocumentRecord], materials: [TenderMaterial]) -> [MaterialInventoryChange] {
+        var changes: [MaterialInventoryChange] = []
+        for versions in Dictionary(grouping: documents, by: \.filename).values {
+            let sorted = versions.sorted { $0.version < $1.version }
+            guard sorted.count >= 2 else { continue }
+            let oldDocument = sorted[sorted.count - 2], newDocument = sorted[sorted.count - 1]
+            guard oldDocument.status == .ready, newDocument.status == .ready else { continue }
+            let old = materials.filter { $0.source?.documentID == oldDocument.id && materialVersionKey($0) != nil }
+            let new = materials.filter { $0.source?.documentID == newDocument.id && materialVersionKey($0) != nil }
+            let oldGroups = Dictionary(grouping: old, by: { materialVersionKey($0)! })
+            let newGroups = Dictionary(grouping: new, by: { materialVersionKey($0)! })
+            for position in Set(oldGroups.keys).union(newGroups.keys).sorted() {
+                let before = oldGroups[position] ?? [], after = newGroups[position] ?? []
+                if before.isEmpty, after.count == 1 {
+                    changes.append(MaterialInventoryChange(kind: .added, material: after[0], document: newDocument))
+                } else if before.count == 1, after.isEmpty {
+                    changes.append(MaterialInventoryChange(kind: .removed, material: before[0], document: newDocument))
+                }
+            }
+        }
+        return changes.sorted { ($0.document.filename, $0.material.position ?? "", $0.id) <
+                                ($1.document.filename, $1.material.position ?? "", $1.id) }
+    }
 }
 
 struct TenderRequirement: Codable, Equatable, Identifiable {

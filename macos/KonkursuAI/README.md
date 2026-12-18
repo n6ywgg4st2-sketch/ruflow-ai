@@ -169,8 +169,10 @@ seną šaltinį vis tiek būtina peržiūrėti. Priėmimas ir atmetimas rodomi
 sprendimų istorijoje. Sprendimą galima atšaukti, tik jei susijusios pozicijos
 vėliau nepakeistos ir dokumento versija tebėra naujausia. Grąžinus ankstesnį
 kiekį, pardavimo kainą reikia vėl patvirtinti, o senas šaltinis lieka pasenęs.
-Esami dokumentai automatiškai neatnaujinami. Pridėjimai, šalinimai,
-terminų poveikis ir galutinė pasiūlymo patikra dar neįgyvendinti.
+Esami dokumentai automatiškai neatnaujinami. Pagal unikalias pozicijas
+parodomi galimi pridėjimai ir naujoje versijoje nerastos pozicijos; kadangi
+ištraukimas gali būti nepilnas, tai nėra patvirtinti pakeitimai. Terminų
+poveikis ir galutinė pasiūlymo patikra dar neįgyvendinti.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria
