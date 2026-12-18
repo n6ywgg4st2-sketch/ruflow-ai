@@ -181,7 +181,8 @@ skirtingos reikšmės, pora nerodoma kaip vienareikšmis pakeitimas.
 Priminimai automatiškai neatnaujinami, o galutinė pasiūlymo
 patikra dar neįgyvendinta.
 Vidinio juodraščio patikrų faile papildomai išvardijami neparuošti naujausi
-dokumentai, senų versijų šaltiniai, aptikti laukų ir medžiagų bei galimi reikalavimų
+dokumentai, senų versijų ir su įkeltais dokumentais nesusieti šaltiniai, aptikti
+laukų ir medžiagų bei galimi reikalavimų
 pakeitimai. Ši ataskaita nėra išsami galutinio eksporto patikra.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 

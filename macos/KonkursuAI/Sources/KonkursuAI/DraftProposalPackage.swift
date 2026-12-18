@@ -130,7 +130,22 @@ enum DraftProposalPackage {
                 $0.max(by: { $0.version < $1.version })
             }
             let latestIDs = Set(latestDocuments.map(\.id))
-            let olderIDs = Set(documents.map(\.id)).subtracting(latestIDs)
+            let documentIDs = Set(documents.map(\.id))
+            let olderIDs = documentIDs.subtracting(latestIDs)
+            func hasDocument(_ source: Evidence?) -> Bool {
+                guard let id = source?.documentID else { return false }
+                return documentIDs.contains(id)
+            }
+            let unlinkedFields = fields.filter {
+                $0.status != .rejected && $0.value != nil && !hasDocument($0.source)
+            }.map { "Laukas „\($0.label)“" }
+            let unlinkedMaterials = materials.filter {
+                $0.status != .rejected && !hasDocument($0.source)
+            }.map { "Pozicija „\($0.name)“" }
+            let unlinkedRequirements = requirements.filter {
+                $0.status != .rejected && !hasDocument($0.source)
+            }.map { "Reikalavimas „\($0.title)“" }
+            let unlinkedLines = (unlinkedFields + unlinkedMaterials + unlinkedRequirements).sorted()
             let unreadyDocuments = latestDocuments.filter { $0.status != .ready }
                 .sorted { $0.filename < $1.filename }
             func sourceLabel(_ evidence: Evidence) -> String {
@@ -172,6 +187,8 @@ enum DraftProposalPackage {
                       + unreadyDocuments.map { "\($0.filename), v\($0.version)" }.joined(separator: "\n") + "\n"
                       + "\nSenesniais šaltiniais pagrįsti duomenys (\(staleLines.count)):\n"
                       + staleLines.joined(separator: "\n") + "\n"
+                      + "\nDuomenys be susieto įkelto dokumento (\(unlinkedLines.count)); ranka įvestų duomenų kilmę taip pat reikia patikrinti:\n"
+                      + unlinkedLines.joined(separator: "\n") + "\n"
                       + "\nPeržiūrėtini medžiagų pokyčiai (\(materialChanges.count)):\n"
                       + changeLines.joined(separator: "\n") + "\n"
                       + "\nAptikti laukų pokyčiai (\(fieldChanges.count)):\n"

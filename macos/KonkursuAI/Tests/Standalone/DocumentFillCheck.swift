@@ -397,6 +397,7 @@ struct DocumentFillCheck {
         let beforeChangeReport = try String(contentsOf: beforeChangeDraft.appendingPathComponent("07_Trukstami_duomenys/Patikros.txt"), encoding: .utf8)
         guard beforeChangeReport.contains("Senesniais šaltiniais pagrįsti duomenys (1)"),
               beforeChangeReport.contains("Peržiūrėtini medžiagų pokyčiai (1)"),
+              beforeChangeReport.contains("Duomenys be susieto įkelto dokumento (0)"),
               beforeChangeReport.contains("kiekis: 100 → 150"),
               beforeChangeReport.contains("JUODRAŠTIS") else {
             throw TenderError.unreadable("Juodraščio patikroje nenurodytas senas šaltinis ar kiekio pakeitimas.")
@@ -1198,6 +1199,7 @@ struct DocumentFillCheck {
         let originalCopies = try FileManager.default.contentsOfDirectory(at: originalsFolder, includingPropertiesForKeys: nil)
         let packagePermissions = try FileManager.default.attributesOfItem(atPath: package.path)[.posixPermissions] as? NSNumber
         guard missingDraft.contains("(5)"), missingDraft.contains("JUODRAŠTIS"),
+              missingDraft.contains("Duomenys be susieto įkelto dokumento (50)"),
               try FileManager.default.contentsOfDirectory(atPath: clientFolder.path) == ["SKAITYKITE.txt"],
               packagePermissions?.intValue == 0o700,
               internalDraft.contains("Savikaina:"), actionLog.contains("Sintetinis žurnalo įrašas"),
