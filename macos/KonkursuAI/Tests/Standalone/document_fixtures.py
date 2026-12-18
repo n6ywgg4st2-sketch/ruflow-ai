@@ -134,6 +134,7 @@ if sys.argv[1] == "create":
     faulty_sheet.append(["Netinkama", "m2", "nežinoma"])
     faulty_sheet.append(["Tarpinė suma", None, 30])
     faulty_sheet.append(["Kabelis", "m", 2])
+    faulty_sheet.append(["Loginė reikšmė", "m", True])
     faulty.save(root / "Kainyno_klaidos.xlsx")
     with ZipFile(root / "Tiekejo_kainynas.xlsx") as source, ZipFile(root / "Nestandartinis_kainynas.xlsx", "w") as target:
         for entry in source.infolist():

@@ -140,6 +140,14 @@ struct WordUnderlineMapping {
 }
 
 enum DocumentFiller {
+    static func validateDraftFilename(_ destination: URL) throws {
+        let name = destination.deletingPathExtension().lastPathComponent
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "lt_LT"))
+        guard name.hasSuffix("_juodrastis") else {
+            throw TenderError.invalidInput("Galutinis eksportas neparengtas. Juodraščio failo pavadinimas privalo baigtis „_juodrastis“.")
+        }
+    }
+
     private static let wordAliases: [String: String] = [
         "imones pavadinimas": "company_name", "tiekejo pavadinimas": "company_name",
         "imones kodas": "company_code", "pvm moketojo kodas": "vat_code",

@@ -323,6 +323,7 @@ final class TenderWorkflowTests: XCTestCase {
         <row r="6"><c r="B6" t="inlineStr"><is><t>Tarpinė suma</t></is></c><c r="E6"><v>30</v></c></row>
         <row r="7"><c r="B7" t="inlineStr"><is><t>Bendra formulė</t></is></c><c r="D7" t="inlineStr"><is><t>m</t></is></c><c r="E7"><f t="shared" si="0"/><v>7</v></c></row>
         <row r="8"><c r="B8" t="inlineStr"><is><t>Vata</t></is></c><c r="D8" t="inlineStr"><is><t>m2</t></is></c><c r="E8"><v>5</v></c></row>
+        <row r="9"><c r="B9" t="inlineStr"><is><t>Loginė reikšmė</t></is></c><c r="D9" t="inlineStr"><is><t>m</t></is></c><c r="E9" t="b"><v>1</v></c></row>
         </sheetData></worksheet>
         """
         try makeArchive(
@@ -344,13 +345,14 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertEqual(report.items[0].name, "Kabelis")
         XCTAssertEqual(report.items[0].unitPrice, Decimal(string: "1.5"))
         XCTAssertEqual(report.items[1].name, "Vata")
-        XCTAssertEqual(report.skippedCount, 5)
-        XCTAssertEqual(report.issues.map(\.cell), ["E3", "E4", "E5", "E6", "E7"])
+        XCTAssertEqual(report.skippedCount, 6)
+        XCTAssertEqual(report.issues.map(\.cell), ["E3", "E4", "E5", "E6", "E7", "E9"])
         XCTAssertTrue(report.issues[0].reason.contains("Formulės"))
         XCTAssertTrue(report.issues[1].reason.contains("Tuščia"))
         XCTAssertTrue(report.issues[2].reason.contains("Netinkama"))
         XCTAssertTrue(report.issues[3].reason.contains("sumos"))
         XCTAssertTrue(report.issues[4].reason.contains("Formulės"))
+        XCTAssertTrue(report.issues[5].reason.contains("Netinkama"))
         XCTAssertTrue(report.sheetName.contains("Darbalapis"))
         try preserveDemoFile(source, as: "Supplier-price-list.xlsx")
     }

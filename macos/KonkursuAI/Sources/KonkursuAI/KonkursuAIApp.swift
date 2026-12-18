@@ -2199,6 +2199,12 @@ private struct DocumentFillView: View {
         ].compactMap { $0.key == fileType ? $0.value : nil }
         panel.nameFieldStringValue = "\(sourceURL.deletingPathExtension().lastPathComponent)_juodrastis.\(fileType)"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
+        do {
+            try DocumentFiller.validateDraftFilename(destination)
+        } catch {
+            message = error.localizedDescription
+            return
+        }
         let currentMappings = mappings
         let currentWordFields = wordTableFields
         let currentContentFields = wordContentFields
@@ -2263,7 +2269,7 @@ private struct DocumentFillView: View {
                         throw TenderError.invalidInput("Nepalaikomas dokumento formatas.")
                     }
                 }.value
-                message = "Sukurta atskira kopija: \(destination.lastPathComponent). Užpildyta laukų: \(filled.count). Originalas nepakeistas."
+                message = "Sukurtas juodraštis, ne galutinis pasiūlymas: \(destination.lastPathComponent). Užpildyta laukų: \(filled.count). Originalas nepakeistas; visą kopiją būtina peržiūrėti."
             } catch {
                 message = error.localizedDescription
             }

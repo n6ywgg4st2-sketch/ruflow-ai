@@ -311,7 +311,8 @@ private final class WorksheetXMLReader: NSObject, XMLParserDelegate {
             }
             guard !cellValue.isEmpty || hasFormula else { return }
             let formulaSuffix = hasFormula ? " [formulė: =\(formula)]" : ""
-            cells.append("\(reference): \(cellValue)\(formulaSuffix)")
+            let typeSuffix = ["b", "e"].contains(cellType) ? " [Excel tipas: \(cellType)]" : ""
+            cells.append("\(reference): \(cellValue)\(formulaSuffix)\(typeSuffix)")
         }
     }
 }

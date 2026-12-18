@@ -15,6 +15,13 @@ struct DocumentFillCheck {
         }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         func file(_ name: String) -> URL { directory.appendingPathComponent(name) }
+        try DocumentFiller.validateDraftFilename(file("pasiulymas_JUODRAŠTIS.xlsx"))
+        for name in ["pasiulymas.xlsx", "juodrastis_galutinis.pdf"] {
+            do {
+                try DocumentFiller.validateDraftFilename(file(name))
+                throw TenderError.unreadable("Nepažymėtas juodraščio failas neturėjo būti leistas.")
+            } catch TenderError.invalidInput { }
+        }
         let excel = file("Kiekiu_ziniarastis.xlsx")
         let word = file("Pasiulymo_forma.docx")
         let originalExcel = try Data(contentsOf: excel)
@@ -655,8 +662,9 @@ struct DocumentFillCheck {
         let actualReport = try PriceListImport.xlsxReport(actualSheets, worksheet: 0, supplier: "Tiekėjas",
             columns: PriceListColumns(code: nil, name: 0, specification: nil, unit: 1, price: 2))
         guard actualReport.sheetName.contains("Kainos"), actualReport.items.count == 2,
-              actualReport.issues.map(\.cell) == ["C3", "C4", "C5", "C6"],
-              actualReport.issues[0].reason.contains("Formulės") else {
+              actualReport.issues.map(\.cell) == ["C3", "C4", "C5", "C6", "C8"],
+              actualReport.issues[0].reason.contains("Formulės"),
+              actualReport.issues[4].reason.contains("Netinkama") else {
             throw TenderError.unreadable("XLSX skaitytuvas neišsaugojo formulės, eilučių numerių arba darbalapio pavadinimo.")
         }
         print("GERAI: tikras XLSX importas atskiria formulę, tuščią ir netinkamą kainą bei tarpinę sumą")
