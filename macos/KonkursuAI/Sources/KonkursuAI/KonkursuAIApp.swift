@@ -248,6 +248,8 @@ private struct TenderDashboard: View {
                         preparationSection(tender: tender)
                         documentsSection
                         Divider()
+                        changesSection
+                        Divider()
                         fieldsSection
                         Divider()
                         MaterialsSection(
@@ -352,6 +354,51 @@ private struct TenderDashboard: View {
                 .padding(.vertical, 4)
             }
         }
+    }
+
+    private var changesSection: some View {
+        let changes = MaterialVersionChange.find(documents: store.documents, materials: store.materials)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Pakeitimų centras").font(.headline)
+            Text("Palygintos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Pridėjimai ir pašalinimai dar netikrinami. Sumos – peržiūros prognozė be PVM, ne patvirtinta sąmata; niekas automatiškai nekeičiama.")
+                .font(.caption).foregroundStyle(.secondary)
+            if changes.isEmpty {
+                Text("Palyginamų pozicijų pakeitimų nerasta; tai neįrodo, kad dokumentai nepasikeitė.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(changes) { change in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(change.old.source?.filename ?? "Dokumentas") · v\(change.old.source?.version ?? 0) → v\(change.new.source?.version ?? 0) · pozicija \(change.old.position ?? "–")")
+                        .font(.subheadline.weight(.medium))
+                    Text("Anksčiau: \(change.old.name), \(change.old.specification), \(change.old.quantity ?? "nežinoma") \(change.old.unit ?? "")")
+                    Text("Dabar: \(change.new.name), \(change.new.specification), \(change.new.quantity ?? "nežinoma") \(change.new.unit ?? "")")
+                    if let cost = change.impact(unitPrice: change.old.unitCost) {
+                        Text("Savikainos prognozė be PVM (\(change.old.currency ?? "valiuta nežinoma")): \(amountText(cost.old)) → \(amountText(cost.new)).")
+                    } else { Text("Savikainos poveikis nenustatytas.") }
+                    if let sale = change.impact(unitPrice: change.old.unitSellingPrice) {
+                        Text("Pardavimo prognozė be PVM (\(change.old.currency ?? "valiuta nežinoma")): \(amountText(sale.old)) → \(amountText(sale.new)), skirtumas \(amountText(sale.difference)). Ankstesnė kaina \(change.old.sellingPriceConfirmed ? "patvirtinta" : "nepatvirtinta").")
+                    } else { Text("Pardavimo kainos poveikis nenustatytas.") }
+                    Text("Būsena: būtina peržiūra; automatinio priėmimo dar nėra. Poveikis terminams nenustatytas.")
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        if let source = change.old.source {
+                            Button("Ankstesnis šaltinis") { selectedEvidence = source }
+                        }
+                        if let source = change.new.source {
+                            Button("Naujas šaltinis") { selectedEvidence = source }
+                        }
+                    }
+                }
+                .font(.caption)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+    }
+
+    private func amountText(_ value: Decimal) -> String {
+        NSDecimalNumber(decimal: value).stringValue
     }
 
     private var fieldsSection: some View {

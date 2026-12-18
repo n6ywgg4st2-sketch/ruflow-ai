@@ -124,6 +124,17 @@ if sys.argv[1] == "create":
     for i in range(1, 46):
         prices.append([f"P{i:02}", f"Medžiaga {i:02}", f"Specifikacija {i:02}", "vnt.", i + .5])
     price_book.save(root / "Tiekejo_kainynas.xlsx")
+    faulty = Workbook()
+    faulty_sheet = faulty.active
+    faulty_sheet.title = "Kainos"
+    faulty_sheet.append(["Pavadinimas", "Vienetas", "Kaina"])
+    faulty_sheet.append(["Vata", "m2", 10])
+    faulty_sheet.append(["Formulė", "m2", "=1+1"])
+    faulty_sheet.append(["Tuščia", "m2", None])
+    faulty_sheet.append(["Netinkama", "m2", "nežinoma"])
+    faulty_sheet.append(["Tarpinė suma", None, 30])
+    faulty_sheet.append(["Kabelis", "m", 2])
+    faulty.save(root / "Kainyno_klaidos.xlsx")
     with ZipFile(root / "Tiekejo_kainynas.xlsx") as source, ZipFile(root / "Nestandartinis_kainynas.xlsx", "w") as target:
         for entry in source.infolist():
             data = source.read(entry.filename)

@@ -275,6 +275,46 @@ struct DocumentFillCheck {
               workflow.preparationProgress?.stage == .partial else {
             throw TenderError.unreadable("Neperskaičius naujos versijos panaudota sena versija arba sustabdyta nepriklausoma analizė.")
         }
+        let costTender = try store.createTender(title: "Kiekio poveikio peržiūra")
+        try "1 mineralinė vata 100 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let oldPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata 100 m2")
+        let oldCostDocument = try store.importDocument(tenderID: costTender, sourceURL: latestVersionFile,
+                                                        pages: [oldPage], status: .ready)
+        try "1 mineralinė vata 150 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let newPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata 150 m2")
+        let newCostDocument = try store.importDocument(tenderID: costTender, sourceURL: latestVersionFile,
+                                                        pages: [newPage], status: .ready)
+        var oldCostMaterial = TenderMaterial(id: UUID().uuidString, tenderID: costTender, lot: nil, position: "1",
+            name: "mineralinė vata", specification: "", quantity: "100", unit: "m2", unitCost: 10,
+            currency: "EUR", vatRate: nil, status: .confirmed,
+            source: Evidence(documentID: oldCostDocument.id, filename: oldCostDocument.filename, version: 1,
+                             location: oldPage.location, quote: oldPage.text))
+        oldCostMaterial.unitSellingPrice = 12
+        let newCostMaterial = TenderMaterial(id: UUID().uuidString, tenderID: costTender, lot: nil, position: "1",
+            name: "mineralinė vata", specification: "", quantity: "150", unit: "m2", unitCost: nil,
+            currency: nil, vatRate: nil, status: .suggested,
+            source: Evidence(documentID: newCostDocument.id, filename: newCostDocument.filename, version: 2,
+                             location: newPage.location, quote: newPage.text))
+        try store.saveMaterials([oldCostMaterial], tenderID: costTender, confirmSellingPrices: true)
+        try store.saveMaterials([newCostMaterial], tenderID: costTender)
+        let originalMaterials = try store.materials(for: costTender)
+        let changes = MaterialVersionChange.find(documents: try store.documents(for: costTender), materials: originalMaterials)
+        guard changes.count == 1, let costImpact = changes[0].impact(unitPrice: changes[0].old.unitCost),
+              let saleImpact = changes[0].impact(unitPrice: changes[0].old.unitSellingPrice),
+              costImpact.old == 1000, costImpact.new == 1500,
+              saleImpact.old == 1200, saleImpact.new == 1800, saleImpact.difference == 600,
+              try store.materials(for: costTender) == originalMaterials else {
+            throw TenderError.unreadable("Versijų kiekio peržiūra neteisingai apskaičiavo poveikį arba pakeitė duomenis.")
+        }
+        var changedSpecification = newCostMaterial
+        changedSpecification.specification = "100 mm"
+        let changedProduct = MaterialVersionChange(old: oldCostMaterial, new: changedSpecification)
+        guard changedProduct.impact(unitPrice: 12) == nil,
+              MaterialVersionChange.find(documents: try store.documents(for: costTender),
+                                         materials: originalMaterials + [newCostMaterial]).isEmpty else {
+            throw TenderError.unreadable("Dviprasmiškam ar techniškai pasikeitusiam atitikmeniui netinkamai apskaičiuotas poveikis.")
+        }
+        print("GERAI: versijų peržiūra parodo 1000 → 1500 savikainą ir 1200 → 1800 pardavimo prognozę nepakeisdama patvirtintų duomenų")
         print("GERAI: analizuojama tik naujausia dokumento versija, senas patvirtintas reikalavimas išsaugomas ir pažymimas peržiūrai")
         try store.saveSetting(key: "llama_cli_path", value: previousExecutable)
         try store.saveSetting(key: "gguf_model_path", value: previousModel)
@@ -611,6 +651,15 @@ struct DocumentFillCheck {
               report.issues[2].reason.contains("Netinkama"), report.issues[3].reason.contains("sumos") else {
             throw TenderError.unreadable("Kainyno importas nepraleido probleminių eilučių arba nepateikė tikslios ataskaitos.")
         }
+        let actualSheets = try PriceListImport.sheets(in: file("Kainyno_klaidos.xlsx"))
+        let actualReport = try PriceListImport.xlsxReport(actualSheets, worksheet: 0, supplier: "Tiekėjas",
+            columns: PriceListColumns(code: nil, name: 0, specification: nil, unit: 1, price: 2))
+        guard actualReport.sheetName.contains("Kainos"), actualReport.items.count == 2,
+              actualReport.issues.map(\.cell) == ["C3", "C4", "C5", "C6"],
+              actualReport.issues[0].reason.contains("Formulės") else {
+            throw TenderError.unreadable("XLSX skaitytuvas neišsaugojo formulės, eilučių numerių arba darbalapio pavadinimo.")
+        }
+        print("GERAI: tikras XLSX importas atskiria formulę, tuščią ir netinkamą kainą bei tarpinę sumą")
         let items = try PriceListImport.xlsx(priceSheets, worksheet: 0, supplier: "Sintetinis tiekėjas",
             columns: PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4))
         let customPriceSheets = try PriceListImport.sheets(in: file("Nestandartinis_kainynas.xlsx"))

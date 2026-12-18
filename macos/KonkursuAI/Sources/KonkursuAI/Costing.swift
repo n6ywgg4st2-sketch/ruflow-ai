@@ -227,7 +227,7 @@ enum CostCalculator {
         )
     }
 
-    private static func round(_ value: Decimal, digits: Int) -> Decimal {
+    static func round(_ value: Decimal, digits: Int) -> Decimal {
         var source = value
         var result = Decimal()
         NSDecimalRound(&result, &source, digits, .plain)

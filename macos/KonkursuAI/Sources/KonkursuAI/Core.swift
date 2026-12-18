@@ -90,6 +90,55 @@ struct MaterialCandidate: Codable, Equatable {
     var quote: String
 }
 
+struct MaterialVersionChange: Identifiable {
+    var id: String { "\(old.id):\(new.id)" }
+    let old: TenderMaterial
+    let new: TenderMaterial
+
+    var sameProduct: Bool {
+        old.name == new.name && old.specification == new.specification && old.unit == new.unit
+    }
+
+    func impact(unitPrice: Decimal?) -> (old: Decimal, new: Decimal, difference: Decimal)? {
+        guard sameProduct, let price = unitPrice, price >= 0,
+              let oldQuantity = old.quantity.flatMap(CostCalculator.parseDecimal), oldQuantity > 0,
+              let newQuantity = new.quantity.flatMap(CostCalculator.parseDecimal), newQuantity > 0 else { return nil }
+        let oldTotal = CostCalculator.round(oldQuantity * price, digits: 2)
+        let newTotal = CostCalculator.round(newQuantity * price, digits: 2)
+        return (oldTotal, newTotal, newTotal - oldTotal)
+    }
+
+    static func find(documents: [DocumentRecord], materials: [TenderMaterial]) -> [MaterialVersionChange] {
+        var changes: [MaterialVersionChange] = []
+        for versions in Dictionary(grouping: documents, by: \.filename).values {
+            let sorted = versions.sorted { $0.version < $1.version }
+            guard sorted.count >= 2 else { continue }
+            let oldDocument = sorted[sorted.count - 2]
+            let newDocument = sorted[sorted.count - 1]
+            guard oldDocument.status == .ready, newDocument.status == .ready else { continue }
+            let oldMaterials = materials.filter { $0.source?.documentID == oldDocument.id && $0.status != .rejected }
+            let newMaterials = materials.filter { $0.source?.documentID == newDocument.id && $0.status != .rejected }
+            func key(_ material: TenderMaterial) -> String? {
+                guard let position = material.position?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !position.isEmpty else { return nil }
+                return (material.lot ?? "").trimmingCharacters(in: .whitespacesAndNewlines) + "\u{1f}" + position
+            }
+            let oldGroups = Dictionary(grouping: oldMaterials.filter { key($0) != nil }, by: { key($0)! })
+            let newGroups = Dictionary(grouping: newMaterials.filter { key($0) != nil }, by: { key($0)! })
+            for position in oldGroups.keys.sorted() {
+                guard let old = oldGroups[position], old.count == 1,
+                      let new = newGroups[position], new.count == 1 else { continue }
+                let before = old[0], after = new[0]
+                guard before.name != after.name || before.specification != after.specification
+                        || before.quantity != after.quantity || before.unit != after.unit else { continue }
+                changes.append(MaterialVersionChange(old: before, new: after))
+            }
+        }
+        return changes.sorted { ($0.old.source?.filename ?? "", $0.old.position ?? "") <
+                                 ($1.old.source?.filename ?? "", $1.old.position ?? "") }
+    }
+}
+
 struct TenderRequirement: Codable, Equatable, Identifiable {
     var id: String
     var tenderID: String

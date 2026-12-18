@@ -155,6 +155,11 @@ Jei ji neperskaityta, sena versija automatiškai nepakeičia naujos.
 Senesnės versijos šaltiniais pagrįsti laukai, medžiagos ir reikalavimai
 paliekami nepakeisti ir pažymimi peržiūrai; kol jų yra, analizė laikoma daline.
 Pasikeitus dokumentų rinkiniui analizės metu, ją reikia paleisti iš naujo.
+„Pakeitimų centras“ palygina unikaliai pagal dalį ir pozicijos numerį susietas
+dviejų paskutinių versijų medžiagas, pateikia šaltinius bei kiekio poveikio
+prognozę be PVM, jei prekė, specifikacija ir vienetas nepasikeitė. Tai tik
+peržiūra: pakeitimai nepriimami automatiškai, pridėjimai, šalinimai ir
+terminų poveikis nenustatomi, o galutinė sąmata neperskaičiuojama.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
 „Pildyti formą“ prieš eksportą parodo laukų ir reikšmių peržiūrą, po to sukuria
