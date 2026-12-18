@@ -42,6 +42,14 @@ if sys.argv[1] == "create":
     checks["D19"].number_format = "0.00"
     book.save(root / "Kiekiu_ziniarastis.xlsx")
 
+    change_book = Workbook()
+    change_sheet = change_book.active
+    change_sheet.title = "Žiniaraštis"
+    change_sheet.append(["Pozicija", "Medžiaga", "Aprašymas", "Vnt.", "Kiekis", "Pastabos", "Vieneto kaina", "Suma"])
+    change_sheet.append([1, "mineralinė vata", "lambda 0,035", "m2", 150, "", None, "=E2*G2"])
+    change_sheet["G2"].number_format = "0.00"
+    change_book.save(root / "Kiekio_pokycio_ziniarastis.xlsx")
+
     book.epoch = MAC_EPOCH
     book.save(root / "1904.xlsx")
     for name, cell in (
@@ -253,6 +261,14 @@ elif sys.argv[1] == "verify":
                      for row in range(2, 52))
     assert sale_total == Decimal("67095.00")
     assert Document(root / "Pardavimo_kainos_50.docx").tables[0].cell(0, 1).text == "67095 EUR be PVM"
+    change = load_workbook(root / "Kiekio_pokycio_juodrastis.xlsx")
+    assert change["Žiniaraštis"]["E2"].value == 150
+    assert change["Žiniaraštis"]["G2"].value == 12
+    assert change["Žiniaraštis"]["H2"].value == "=E2*G2"
+    assert change["Žiniaraštis"]["G2"].number_format == "0.00"
+    assert change.calculation.fullCalcOnLoad and change.calculation.forceFullCalc
+    assert load_workbook(root / "Kiekio_pokycio_ziniarastis.xlsx")["Žiniaraštis"]["G2"].value is None
+    assert Document(root / "Kiekio_pokycio_juodrastis.docx").tables[0].cell(0, 1).text == "1800 EUR be PVM"
     assert "{{company_name}}" in "\n".join(p.text for p in Document(root / "Pasiulymo_forma.docx").paragraphs)
     filled_plain = Document(root / "Pasiulymo_forma_be_zymekliu_uzpildyta.docx")
     assert filled_plain.tables[0].cell(0, 1).text == "UAB Ąžuolas & partneriai"

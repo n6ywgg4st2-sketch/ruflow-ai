@@ -284,22 +284,22 @@ struct DocumentFillCheck {
             throw TenderError.unreadable("Neperskaičius naujos versijos panaudota sena versija arba sustabdyta nepriklausoma analizė.")
         }
         let costTender = try store.createTender(title: "Kiekio poveikio peržiūra")
-        try "1 mineralinė vata 100 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
-        let oldPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata 100 m2")
+        try "1 mineralinė vata lambda 0,035 100 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let oldPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata lambda 0,035 100 m2")
         let oldCostDocument = try store.importDocument(tenderID: costTender, sourceURL: latestVersionFile,
                                                         pages: [oldPage], status: .ready)
-        try "1 mineralinė vata 150 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
-        let newPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata 150 m2")
+        try "1 mineralinė vata lambda 0,035 150 m2".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let newPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata lambda 0,035 150 m2")
         let newCostDocument = try store.importDocument(tenderID: costTender, sourceURL: latestVersionFile,
                                                         pages: [newPage], status: .ready)
         var oldCostMaterial = TenderMaterial(id: UUID().uuidString, tenderID: costTender, lot: nil, position: "1",
-            name: "mineralinė vata", specification: "", quantity: "100", unit: "m2", unitCost: 10,
+            name: "mineralinė vata", specification: "lambda 0,035", quantity: "100", unit: "m2", unitCost: 10,
             currency: "EUR", vatRate: nil, status: .confirmed,
             source: Evidence(documentID: oldCostDocument.id, filename: oldCostDocument.filename, version: 1,
                              location: oldPage.location, quote: oldPage.text))
         oldCostMaterial.unitSellingPrice = 12
         let newCostMaterial = TenderMaterial(id: UUID().uuidString, tenderID: costTender, lot: nil, position: "1",
-            name: "mineralinė vata", specification: "", quantity: "150", unit: "m2", unitCost: nil,
+            name: "mineralinė vata", specification: "lambda 0,035", quantity: "150", unit: "m2", unitCost: nil,
             currency: nil, vatRate: nil, status: .suggested,
             source: Evidence(documentID: newCostDocument.id, filename: newCostDocument.filename, version: 2,
                              location: newPage.location, quote: newPage.text))
@@ -420,9 +420,21 @@ struct DocumentFillCheck {
         updatedMaterial.sellingPriceConfirmed = true
         try store.saveMaterials([updatedMaterial], tenderID: costTender, confirmSellingPrices: true)
         let confirmedTotal = CostCalculator.confirmedCustomerTotal(try store.materials(for: costTender))
-        guard confirmedTotal?.net == 1800 else {
+        guard let confirmedTotal, confirmedTotal.net == 1800 else {
             throw TenderError.unreadable("Pakartotinai patvirtinus pardavimo kainą sąmatos suma neatitinka 1800 EUR.")
         }
+        let changeExcel = file("Kiekio_pokycio_ziniarastis.xlsx")
+        let changeRows = try DocumentFiller.excelTableRows(at: changeExcel)
+        let changePriceMappings = CustomerPriceMappings.suggestions(rows: changeRows,
+                                                                       materials: try store.materials(for: costTender))
+        guard changePriceMappings.count == 1, changePriceMappings[0].value == "12" else {
+            throw TenderError.unreadable("Patvirtinta atnaujinto kiekio pardavimo kaina nesusieta su Excel eilute.")
+        }
+        _ = try DocumentFiller.fillExcel(source: changeExcel, destination: file("Kiekio_pokycio_juodrastis.xlsx"),
+                                          mappings: changePriceMappings)
+        let changedTotalText = "\(NSDecimalNumber(decimal: confirmedTotal.net).stringValue) \(confirmedTotal.currency) be PVM"
+        _ = try DocumentFiller.fillWord(source: word, destination: file("Kiekio_pokycio_juodrastis.docx"),
+                                        values: ["offer_total": changedTotalText])
         updatedMaterial.unitCost = 11
         try store.saveMaterials([updatedMaterial], tenderID: costTender)
         do {
@@ -1268,6 +1280,17 @@ struct DocumentFillCheck {
         page.addAnnotation(annotation)
         guard document.write(to: file("Konkursas.pdf")) else { throw TenderError.database("Nepavyko sukurti PDF.") }
         let pdfTemplateURL = file("Konkursas.pdf")
+        _ = try DocumentFiller.fillPDF(source: pdfTemplateURL, destination: file("Kiekio_pokycio_juodrastis.pdf"),
+                                      values: [:], positioned: [
+                                        PDFPositionedText(page: 1, bounds: CGRect(x: 50, y: 600, width: 250, height: 25),
+                                                          value: changedTotalText)
+                                      ])
+        guard PDFDocument(url: file("Kiekio_pokycio_juodrastis.pdf"))?.page(at: 0)?.annotations.contains(where: {
+            $0.contents == changedTotalText
+        }) == true else {
+            throw TenderError.unreadable("Atnaujinta pardavimo suma nerasta pakartotinai atidarytame PDF.")
+        }
+        print("GERAI: po kiekio patvirtinimo į Excel, Word ir PDF kopijas įrašytos patvirtintos 150 × 12 EUR reikšmės")
         let pdfHash = try TemplateMappings.fingerprint(pdfTemplateURL)
         let pdfMapping = ApprovedTemplateMapping(target: "company", key: "company_name",
                                                   worksheet: "", valueType: .text)
