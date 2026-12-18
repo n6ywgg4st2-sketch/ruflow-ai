@@ -236,20 +236,29 @@ struct DocumentFillCheck {
         let versionTender = try store.createTender(title: "Naujausios versijos analizė")
         let latestVersionFile = file("Naujausia_versija.csv")
         try "Senas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
-        let versionPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas.")
+        let versionPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas. Garantija 24 mėnesiai.")
         let oldVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
                                                    pages: [versionPage], status: .ready)
         try store.saveRequirementSuggestions([
             RequirementCandidate(lot: nil, title: "Būtinas sertifikatas",
-                                 location: versionPage.location, quote: versionPage.text)
+                                 location: versionPage.location, quote: "Būtinas sertifikatas."),
+            RequirementCandidate(lot: nil, title: "Garantija 24 mėnesiai",
+                                 location: versionPage.location, quote: "Garantija 24 mėnesiai.")
         ], documentID: oldVersion.id)
-        guard let oldRequirement = try store.requirements(for: versionTender).first else {
+        guard let oldRequirement = try store.requirements(for: versionTender).first(where: { $0.title == "Būtinas sertifikatas" }),
+              let oldWarranty = try store.requirements(for: versionTender).first(where: { $0.title == "Garantija 24 mėnesiai" }) else {
             throw TenderError.database("Nerastas senos versijos reikalavimas.")
         }
         try store.markRequirementReviewed(oldRequirement, reviewed: true)
+        try store.markRequirementReviewed(oldWarranty, reviewed: true)
         try "Naujas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
+        let newerVersionPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas. Garantija 36 mėnesiai.")
         let newVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
-                                                   pages: [versionPage], status: .ready)
+                                                   pages: [newerVersionPage], status: .ready)
+        try store.saveRequirementSuggestions([
+            RequirementCandidate(lot: nil, title: "Garantija 36 mėnesiai",
+                                 location: newerVersionPage.location, quote: "Garantija 36 mėnesiai.")
+        ], documentID: newVersion.id)
         store.selectTender(partialTender)
         let versionResponse = try await LocalTenderAgent(store: store).runInteractive(
             .analyzeTender, tenderID: versionTender, workflow: workflow)
@@ -261,9 +270,16 @@ struct DocumentFillCheck {
               versionRequirements.contains(where: {
                   $0.id == oldRequirement.id && $0.status == .confirmed && $0.source.documentID == oldVersion.id
               }),
+              versionRequirements.contains(where: { $0.id == oldWarranty.id && $0.status == .confirmed }),
               versionRequirements.contains(where: { $0.source.documentID == newVersion.id }),
               workflow.preparationProgress?.stage == .partial else {
             throw TenderError.unreadable("Naujos versijos analizė neapsaugojo senų patvirtintų duomenų arba nepažymėjo jų peržiūrai.")
+        }
+        let detectedRequirements = RequirementVersionChange.find(documents: try store.documents(for: versionTender),
+                                                                  requirements: versionRequirements)
+        guard detectedRequirements.contains(where: { $0.kind == .missing && $0.requirement.id == oldWarranty.id }),
+              detectedRequirements.contains(where: { $0.kind == .added && $0.requirement.title == "Garantija 36 mėnesiai" }) else {
+            throw TenderError.unreadable("Neparodytas tikras išsaugotų reikalavimų pokytis.")
         }
         let failedVersionTender = try store.createTender(title: "Neperskaitytos naujos versijos testas")
         try "Sena skaitoma versija".write(to: latestVersionFile, atomically: true, encoding: .utf8)
