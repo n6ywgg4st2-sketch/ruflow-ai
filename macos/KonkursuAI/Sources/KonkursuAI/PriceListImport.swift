@@ -13,6 +13,20 @@ struct PriceListSheet: Identifiable {
     var id: String { name }
     var name: String
     var rows: [[String]]
+    var formulaCells: Set<String> = []
+}
+
+struct PriceListImportIssue {
+    var row: Int
+    var cell: String
+    var reason: String
+}
+
+struct PriceListImportReport {
+    var sheetName: String
+    var items: [PriceItem]
+    var issues: [PriceListImportIssue]
+    var skippedCount: Int { issues.count }
 }
 
 enum PriceListImport {
@@ -21,10 +35,12 @@ enum PriceListImport {
             throw TenderError.invalidInput("Pasirinkite .xlsx kainyno failą.")
         }
         let pages = try DocumentProcessor.read(url)
-        return try pages.enumerated().map { index, page in
-            PriceListSheet(
+        return try pages.map { page in
+            let table = try tableRows(from: page.text)
+            return PriceListSheet(
                 name: page.location,
-                rows: try tableRows(from: page.text)
+                rows: table.rows,
+                formulaCells: table.formulaCells
             )
         }
     }
@@ -40,10 +56,88 @@ enum PriceListImport {
         supplier: String,
         columns: PriceListColumns
     ) throws -> [PriceItem] {
+        try xlsxReport(sheets, worksheet: worksheet, supplier: supplier, columns: columns).items
+    }
+
+    static func xlsxReport(
+        _ sheets: [PriceListSheet],
+        worksheet: Int,
+        supplier: String,
+        columns: PriceListColumns
+    ) throws -> PriceListImportReport {
         guard sheets.indices.contains(worksheet) else {
             throw TenderError.invalidInput("Pasirinkite kainyno darbalapį.")
         }
-        return try items(rows: sheets[worksheet].rows, supplier: supplier, columns: columns)
+        let sheet = sheets[worksheet]
+        let supplier = supplier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !supplier.isEmpty else { throw TenderError.invalidInput("Įrašykite tiekėjo pavadinimą.") }
+        guard sheet.rows.count > 1 else { throw TenderError.invalidInput("XLSX darbalapyje turi būti antraštė ir bent viena duomenų eilutė.") }
+        let indexes = [columns.name, columns.unit, columns.price]
+            + [columns.code, columns.specification, columns.validUntil].compactMap { $0 }
+        guard indexes.allSatisfy({ $0 >= 0 }), Set(indexes).count == indexes.count,
+              indexes.allSatisfy({ $0 < sheet.rows[0].count }) else {
+            throw TenderError.invalidInput("Pasirinkite skirtingus, esamus XLSX kainyno stulpelius.")
+        }
+        func columnName(_ index: Int) -> String {
+            var n = index + 1
+            var result = ""
+            while n > 0 {
+                n -= 1
+                result = String(UnicodeScalar(65 + n % 26)!) + result
+                n /= 26
+            }
+            return result
+        }
+        var result: [PriceItem] = []
+        var issues: [PriceListImportIssue] = []
+        for (index, row) in sheet.rows.dropFirst().enumerated() {
+            let rowNumber = index + 2
+            guard row.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                    || indexes.contains(where: { sheet.formulaCells.contains("\(columnName($0))\(rowNumber)") }) else { continue }
+            let priceCell = "\(columnName(columns.price))\(rowNumber)"
+            func skip(_ reason: String, cell: String? = nil) {
+                issues.append(PriceListImportIssue(row: rowNumber, cell: cell ?? priceCell, reason: reason))
+            }
+            guard indexes.allSatisfy({ $0 < row.count }) else { skip("Trūksta stulpelių."); continue }
+            let name = row[columns.name].trimmingCharacters(in: .whitespacesAndNewlines)
+            let unit = row[columns.unit].trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedName = name.lowercased().folding(options: .diacriticInsensitive, locale: Locale(identifier: "lt_LT"))
+            if [columns.name, columns.unit, columns.price].allSatisfy({
+                row[$0].trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(
+                    sheet.rows[0][$0].trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame
+            }) {
+                skip("Pakartotinė antraštė."); continue
+            }
+            if ["suma", "is viso", "tarpine suma", "bendra suma", "viso"].contains(normalizedName) {
+                skip("Tarpinės arba bendros sumos eilutė."); continue
+            }
+            if sheet.formulaCells.contains(priceCell) {
+                skip("Formulės kaina praleista; apskaičiuotos reikšmės patikimumas nepatvirtintas."); continue
+            }
+            if let formulaIndex = indexes.first(where: { sheet.formulaCells.contains("\(columnName($0))\(rowNumber)") }) {
+                skip("Formulė susietame stulpelyje; būtina peržiūra.", cell: "\(columnName(formulaIndex))\(rowNumber)"); continue
+            }
+            let rawPrice = row[columns.price].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawPrice.isEmpty else { skip("Tuščia kaina."); continue }
+            guard let price = CostCalculator.parseDecimal(rawPrice), price >= 0 else {
+                skip("Netinkama kaina „\(rawPrice)“."); continue
+            }
+            guard !name.isEmpty, !unit.isEmpty else { skip("Trūksta pavadinimo arba vieneto."); continue }
+            let validUntil: String?
+            do {
+                validUntil = try columns.validUntil.flatMap { try normalizeDate(row[$0], rowNumber: rowNumber) }
+            } catch {
+                skip(error.localizedDescription, cell: columns.validUntil.map { "\(columnName($0))\(rowNumber)" })
+                continue
+            }
+            result.append(PriceItem(
+                id: UUID().uuidString, supplier: supplier,
+                code: columns.code.map { row[$0] } ?? "", name: name,
+                specification: columns.specification.map { row[$0] } ?? "",
+                unit: unit, currency: "EUR", unitPrice: price, validUntil: validUntil, version: 1
+            ))
+        }
+        return PriceListImportReport(sheetName: sheet.name, items: result, issues: issues)
     }
 
     private static func items(rows: [[String]], supplier: String, columns: PriceListColumns) throws -> [PriceItem] {
@@ -102,9 +196,10 @@ enum PriceListImport {
         throw TenderError.invalidInput("Kainyno įraše \(rowNumber) netinkama galiojimo data. Naudokite YYYY-MM-DD arba DD.MM.YYYY.")
     }
 
-    private static func tableRows(from text: String) throws -> [[String]] {
+    private static func tableRows(from text: String) throws -> (rows: [[String]], formulaCells: Set<String>) {
         let cellPattern = try NSRegularExpression(pattern: #"^([A-Z]+)([0-9]+): (.*)$"#)
         var rows: [Int: [Int: String]] = [:]
+        var formulaCells: Set<String> = []
         for line in text.split(whereSeparator: \.isNewline).map(String.init) {
             guard let match = cellPattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                   let columnRange = Range(match.range(at: 1), in: line),
@@ -115,16 +210,21 @@ enum PriceListImport {
                 partial * 26 + Int(byte - 64)
             } - 1
             let value = String(line[valueRange])
-            guard !value.contains(" [formulė: =") else { continue }
+            if value.contains(" [formulė: =") {
+                formulaCells.insert("\(line[columnRange])\(rowNumber)")
+                rows[rowNumber, default: [:]][columnNumber] = ""
+                continue
+            }
             rows[rowNumber, default: [:]][columnNumber] = value
         }
-        guard let lastRow = rows.keys.max(), let lastColumn = rows.values.flatMap(\.keys).max() else { return [] }
+        guard let lastRow = rows.keys.max(), let lastColumn = rows.values.flatMap(\.keys).max() else { return ([], []) }
         guard lastRow <= 200_000, lastColumn <= 512 else {
             throw TenderError.invalidInput("Kainyno darbalapis viršija saugią importo ribą (200 000 eilučių arba 512 stulpelių).")
         }
-        return (1...lastRow).map { row in
+        let values = (1...lastRow).map { row in
             (0...lastColumn).map { rows[row]?[$0] ?? "" }
         }
+        return (values, formulaCells)
     }
 
     static func parseCSV(_ source: String, separator: Character) throws -> [[String]] {

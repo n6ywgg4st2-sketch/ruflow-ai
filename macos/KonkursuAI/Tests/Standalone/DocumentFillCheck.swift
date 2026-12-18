@@ -593,6 +593,24 @@ struct DocumentFillCheck {
         try "Įmonė: \(savedCompany.name)\nĮmonės kodas: \(savedCompany.companyCode)\n"
             .write(to: file("Imones_profilis.txt"), atomically: true, encoding: .utf8)
         let priceSheets = try PriceListImport.sheets(in: file("Tiekejo_kainynas.xlsx"))
+        let reportFixture = PriceListSheet(name: "Darbalapis „Kainos“", rows: [
+            ["Pavadinimas", "Vienetas", "Kaina"],
+            ["Vata", "m2", "10"],
+            ["Formulė", "m2", ""],
+            ["Tuščia", "m2", ""],
+            ["Netinkama", "m2", "nežinoma"],
+            ["Tarpinė suma", "", "30"],
+            ["Bendroji formulė", "m2", ""],
+            ["Kabelis", "m", "2"]
+        ], formulaCells: ["C3", "C7"])
+        let report = try PriceListImport.xlsxReport([reportFixture], worksheet: 0, supplier: "Tiekėjas",
+                                                     columns: PriceListColumns(code: nil, name: 0, specification: nil, unit: 1, price: 2))
+        guard report.items.count == 2, report.items[0].unitPrice == 10, report.items[1].unitPrice == 2,
+              report.skippedCount == 5, report.issues.map(\.cell) == ["C3", "C4", "C5", "C6", "C7"],
+              report.issues[0].reason.contains("Formulės"), report.issues[1].reason.contains("Tuščia"),
+              report.issues[2].reason.contains("Netinkama"), report.issues[3].reason.contains("sumos") else {
+            throw TenderError.unreadable("Kainyno importas nepraleido probleminių eilučių arba nepateikė tikslios ataskaitos.")
+        }
         let items = try PriceListImport.xlsx(priceSheets, worksheet: 0, supplier: "Sintetinis tiekėjas",
             columns: PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4))
         let customPriceSheets = try PriceListImport.sheets(in: file("Nestandartinis_kainynas.xlsx"))

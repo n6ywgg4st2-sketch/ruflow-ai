@@ -2376,7 +2376,13 @@ private struct PriceListsView: View {
                 }
                 Button("Išsaugoti tiekėjo profilį") { saveSupplier() }
             }
-            if let message { Text(message).font(.caption).textSelection(.enabled) }
+            if let message {
+                ScrollView {
+                    Text(message).font(.caption).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 140)
+            }
             Text("Išsaugoti įrašai: \(items.count)").font(.headline)
             List(items) { item in
                 VStack(alignment: .leading) {
@@ -2470,6 +2476,23 @@ private struct PriceListsView: View {
                 price: price,
                 validUntil: validUntil < 0 ? nil : validUntil
             )
+            let imported: [PriceItem]
+            let reportMessage: String
+            if isXLSX {
+                let report = try PriceListImport.xlsxReport(worksheets, worksheet: selectedWorksheet,
+                                                             supplier: supplier, columns: columns)
+                imported = report.items
+                let details = report.issues.map { "\(report.sheetName), eilutė \($0.row), \($0.cell): \($0.reason)" }
+                reportMessage = "\(report.sheetName): importuota \(report.items.count), praleista \(report.skippedCount)." +
+                    (details.isEmpty ? "" : "\n" + details.joined(separator: "\n"))
+            } else {
+                imported = try PriceListImport.csv(csvText, separator: Character(separator), supplier: supplier, columns: columns)
+                reportMessage = "Importuota įrašų: \(imported.count)."
+            }
+            guard !imported.isEmpty else {
+                message = reportMessage + "\nTiekėjo kainynas nepakeistas."
+                return
+            }
             try store.saveSupplier(SupplierRecord(
                 id: UUID().uuidString,
                 name: supplier,
@@ -2478,15 +2501,12 @@ private struct PriceListsView: View {
                 phone: supplierPhone,
                 website: supplierWebsite
             ))
-            let imported = isXLSX
-                ? try PriceListImport.xlsx(worksheets, worksheet: selectedWorksheet, supplier: supplier, columns: columns)
-                : try PriceListImport.csv(csvText, separator: Character(separator), supplier: supplier, columns: columns)
             try store.loadPriceList(imported)
             headers = []; csvText = ""; worksheets = []; isXLSX = false
             reload()
             selectedSupplierName = supplier
             loadSupplier(name: supplier)
-            message = "Importuota įrašų: \(imported.count)."
+            message = reportMessage
         } catch { message = error.localizedDescription }
     }
 

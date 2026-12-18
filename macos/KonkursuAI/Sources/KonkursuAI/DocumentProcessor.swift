@@ -271,6 +271,7 @@ private final class WorksheetXMLReader: NSObject, XMLParserDelegate {
     private var cellType = ""
     private var value = ""
     private var formula = ""
+    private var hasFormula = false
     private var activeElement = ""
 
     init(sharedStrings: [String]) {
@@ -283,8 +284,10 @@ private final class WorksheetXMLReader: NSObject, XMLParserDelegate {
             cellType = attributeDict["t"] ?? ""
             value = ""
             formula = ""
+            hasFormula = false
         } else if ["v", "f", "t"].contains(localName(elementName)) {
             activeElement = localName(elementName)
+            if activeElement == "f" { hasFormula = true }
         }
     }
 
@@ -306,8 +309,8 @@ private final class WorksheetXMLReader: NSObject, XMLParserDelegate {
             } else {
                 cellValue = value
             }
-            guard !cellValue.isEmpty || !formula.isEmpty else { return }
-            let formulaSuffix = formula.isEmpty ? "" : " [formulė: =\(formula)]"
+            guard !cellValue.isEmpty || hasFormula else { return }
+            let formulaSuffix = hasFormula ? " [formulė: =\(formula)]" : ""
             cells.append("\(reference): \(cellValue)\(formulaSuffix)")
         }
     }

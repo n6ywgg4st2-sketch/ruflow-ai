@@ -52,7 +52,12 @@ prieštaravimai pažymimi konfliktu.
 
 „Kainynai“ priima CSV ir XLSX. XLSX importo metu naudotojas susieja pasirinktą
 darbalapį ir stulpelius, įskaitant pasirenkamą ISO arba lietuviško formato
-kainos galiojimo datą. Tiekėjų kontaktai saugomi atskiroje vietinėje SQLite
+kainos galiojimo datą. Tuščios, netinkamos ir formulėmis apskaičiuotos
+kainos neimportuojamos kaip nulis; praleistos eilutės ir jų langeliai pateikiami
+importo ataskaitoje. Formulės praleidžiamos net esant saugomai rezultatų
+kopijai, nes šios kopijos aktualumas nepatvirtintas. Ataskaitoje taip pat
+rodomos atpažintos tarpinių sumų eilutės ir pasikartojančios antraštės.
+Tiekėjų kontaktai saugomi atskiroje vietinėje SQLite
 lentelėje. Medžiagų kainos paieška pateikia ir panašius pavadinimus, palygina
 atpažintus matmenis mm, cm ir m bei kitus skaitinius parametrus. Neatitinkančių
 matmenų, skaičių ar kainos vienetų pasirinkimas blokuojamas, trūkstami duomenys

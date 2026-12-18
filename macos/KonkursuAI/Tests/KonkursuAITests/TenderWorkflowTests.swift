@@ -318,6 +318,11 @@ final class TenderWorkflowTests: XCTestCase {
         <row r="1"><c r="A1" t="inlineStr"><is><t>Kodas</t></is></c><c r="B1" t="inlineStr"><is><t>Pavadinimas</t></is></c><c r="C1" t="inlineStr"><is><t>Aprašymas</t></is></c><c r="D1" t="inlineStr"><is><t>Vnt</t></is></c><c r="E1" t="inlineStr"><is><t>Kaina</t></is></c></row>
         <row r="2"><c r="A2" t="inlineStr"><is><t>KB-01</t></is></c><c r="B2" t="inlineStr"><is><t>Kabelis</t></is></c><c r="C2" t="inlineStr"><is><t>3x2,5 mm²</t></is></c><c r="D2" t="inlineStr"><is><t>m</t></is></c><c r="E2"><v>1.50</v></c></row>
         <row r="3"><c r="A3" t="inlineStr"><is><t>KB-02</t></is></c><c r="B3" t="inlineStr"><is><t>Formulės kaina</t></is></c><c r="C3" t="inlineStr"><is><t>kita</t></is></c><c r="D3" t="inlineStr"><is><t>m</t></is></c><c r="E3"><f>1+1</f><v>2</v></c></row>
+        <row r="4"><c r="B4" t="inlineStr"><is><t>Tuščia</t></is></c><c r="D4" t="inlineStr"><is><t>m</t></is></c></row>
+        <row r="5"><c r="B5" t="inlineStr"><is><t>Netinkama</t></is></c><c r="D5" t="inlineStr"><is><t>m</t></is></c><c r="E5" t="inlineStr"><is><t>nežinoma</t></is></c></row>
+        <row r="6"><c r="B6" t="inlineStr"><is><t>Tarpinė suma</t></is></c><c r="E6"><v>30</v></c></row>
+        <row r="7"><c r="B7" t="inlineStr"><is><t>Bendra formulė</t></is></c><c r="D7" t="inlineStr"><is><t>m</t></is></c><c r="E7"><f t="shared" si="0"/><v>7</v></c></row>
+        <row r="8"><c r="B8" t="inlineStr"><is><t>Vata</t></is></c><c r="D8" t="inlineStr"><is><t>m2</t></is></c><c r="E8"><v>5</v></c></row>
         </sheetData></worksheet>
         """
         try makeArchive(
@@ -327,17 +332,26 @@ final class TenderWorkflowTests: XCTestCase {
                 .merging(excelMetadata(sheetCount: 1)) { existing, _ in existing }
         )
         let sheets = try PriceListImport.sheets(in: source)
-        let items = try PriceListImport.xlsx(
+        let report = try PriceListImport.xlsxReport(
             sheets,
             worksheet: 0,
             supplier: "Tiekėjas A",
             columns: PriceListColumns(code: 0, name: 1, specification: 2, unit: 3, price: 4)
         )
 
-        XCTAssertEqual(items.count, 1)
-        XCTAssertEqual(items[0].code, "KB-01")
-        XCTAssertEqual(items[0].name, "Kabelis")
-        XCTAssertEqual(items[0].unitPrice, Decimal(string: "1.5"))
+        XCTAssertEqual(report.items.count, 2)
+        XCTAssertEqual(report.items[0].code, "KB-01")
+        XCTAssertEqual(report.items[0].name, "Kabelis")
+        XCTAssertEqual(report.items[0].unitPrice, Decimal(string: "1.5"))
+        XCTAssertEqual(report.items[1].name, "Vata")
+        XCTAssertEqual(report.skippedCount, 5)
+        XCTAssertEqual(report.issues.map(\.cell), ["E3", "E4", "E5", "E6", "E7"])
+        XCTAssertTrue(report.issues[0].reason.contains("Formulės"))
+        XCTAssertTrue(report.issues[1].reason.contains("Tuščia"))
+        XCTAssertTrue(report.issues[2].reason.contains("Netinkama"))
+        XCTAssertTrue(report.issues[3].reason.contains("sumos"))
+        XCTAssertTrue(report.issues[4].reason.contains("Formulės"))
+        XCTAssertTrue(report.sheetName.contains("Darbalapis"))
         try preserveDemoFile(source, as: "Supplier-price-list.xlsx")
     }
 
@@ -596,14 +610,25 @@ final class TenderWorkflowTests: XCTestCase {
 
     func testAutoUpdateKeepsPreviousSuggestionInHistory() throws {
         let (store, tenderID, sourceFile, database) = try makeStore()
+        let versionRoot = try makeTemporaryDirectory()
         defer {
             try? FileManager.default.removeItem(at: sourceFile)
             try? FileManager.default.removeItem(at: database)
+            try? FileManager.default.removeItem(at: versionRoot)
         }
+        let firstDirectory = versionRoot.appendingPathComponent("v1", isDirectory: true)
+        let secondDirectory = versionRoot.appendingPathComponent("v2", isDirectory: true)
+        let thirdDirectory = versionRoot.appendingPathComponent("v3", isDirectory: true)
+        for directory in [firstDirectory, secondDirectory, thirdDirectory] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let firstFile = firstDirectory.appendingPathComponent("pirkimas.csv")
+        try "Pirkimo numeris ABC-42".write(to: firstFile, atomically: true, encoding: .utf8)
         let firstPages = [SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris ABC-42")]
         let firstDocument = try store.importDocument(
-            tenderID: tenderID, sourceURL: sourceFile, pages: firstPages, status: .ready
+            tenderID: tenderID, sourceURL: firstFile, pages: firstPages, status: .ready
         )
+        XCTAssertEqual(firstDocument.version, 1)
         defer { try? FileManager.default.removeItem(at: store.documentURL(firstDocument)) }
         let field = try XCTUnwrap(store.fields.first(where: { $0.key == "pirkimo_numeris" }))
         try store.saveSuggestions([
@@ -615,13 +640,13 @@ final class TenderWorkflowTests: XCTestCase {
         let suggested = try XCTUnwrap(store.fields.first(where: { $0.key == field.key }))
         try store.setFieldAutoUpdate(suggested, enabled: true)
 
-        let secondFile = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).csv")
+        let secondFile = secondDirectory.appendingPathComponent("pirkimas.csv")
         try "Pirkimo numeris XYZ-99".write(to: secondFile, atomically: true, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: secondFile) }
         let secondPages = [SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris XYZ-99")]
         let secondDocument = try store.importDocument(
             tenderID: tenderID, sourceURL: secondFile, pages: secondPages, status: .ready
         )
+        XCTAssertEqual(secondDocument.version, 2)
         defer { try? FileManager.default.removeItem(at: store.documentURL(secondDocument)) }
         try store.saveSuggestions([
             FieldSuggestion(
@@ -635,6 +660,22 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertEqual(updated.value, "XYZ-99")
         XCTAssertEqual(updated.status, .suggested)
         XCTAssertTrue(history.contains { $0.value == "ABC-42" })
+        let candidate = try XCTUnwrap(updated.candidates.first(where: { $0.value == "XYZ-99" }))
+        try store.acceptCandidate(updated, candidate: candidate)
+        let thirdFile = thirdDirectory.appendingPathComponent("pirkimas.csv")
+        try "Pirkimo numeris NEW-33".write(to: thirdFile, atomically: true, encoding: .utf8)
+        let thirdPages = [SourcePage(locationType: "row", location: "Eilutė 1", text: "Pirkimo numeris NEW-33")]
+        let thirdDocument = try store.importDocument(tenderID: tenderID, sourceURL: thirdFile, pages: thirdPages, status: .ready)
+        defer { try? FileManager.default.removeItem(at: store.documentURL(thirdDocument)) }
+        XCTAssertEqual(thirdDocument.version, 3)
+        try store.saveSuggestions([
+            FieldSuggestion(key: field.key, documentID: thirdDocument.id, pages: thirdPages,
+                            candidates: [SuggestionCandidate(value: "NEW-33", location: "Eilutė 1", quote: "NEW-33")])
+        ], tenderID: tenderID)
+        let confirmed = try XCTUnwrap(store.fields.first(where: { $0.key == field.key }))
+        XCTAssertEqual(confirmed.value, "XYZ-99")
+        XCTAssertEqual(confirmed.status, .confirmed)
+        XCTAssertTrue(confirmed.candidates.contains { $0.value == "NEW-33" })
     }
 
     func testLockedFieldDoesNotAcceptNewSuggestion() throws {
