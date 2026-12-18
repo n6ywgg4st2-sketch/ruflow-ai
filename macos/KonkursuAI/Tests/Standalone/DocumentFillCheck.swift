@@ -236,9 +236,20 @@ struct DocumentFillCheck {
         let versionTender = try store.createTender(title: "Naujausios versijos analizė")
         let latestVersionFile = file("Naujausia_versija.csv")
         try "Senas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
-        let versionPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas. Garantija 24 mėnesiai.")
+        let versionPage = SourcePage(locationType: "row", location: "Eilutė 1",
+                                     text: "Būtinas sertifikatas. Garantija 24 mėnesiai. Pirkimo numeris ABC-123.")
         let oldVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
                                                    pages: [versionPage], status: .ready)
+        store.selectTender(versionTender)
+        guard let numberField = store.fields.first(where: { $0.key == "pirkimo_numeris" }) else {
+            throw TenderError.database("Nerastas pirkimo numerio laukas.")
+        }
+        try store.setFieldAutoUpdate(numberField, enabled: true)
+        try store.saveSuggestions([
+            FieldSuggestion(key: "pirkimo_numeris", documentID: oldVersion.id, pages: [versionPage],
+                            candidates: [SuggestionCandidate(value: "ABC-123", location: versionPage.location,
+                                                             quote: "Pirkimo numeris ABC-123.")])
+        ], tenderID: versionTender)
         try store.saveRequirementSuggestions([
             RequirementCandidate(lot: nil, title: "Būtinas sertifikatas",
                                  location: versionPage.location, quote: "Būtinas sertifikatas."),
@@ -252,9 +263,37 @@ struct DocumentFillCheck {
         try store.markRequirementReviewed(oldRequirement, reviewed: true)
         try store.markRequirementReviewed(oldWarranty, reviewed: true)
         try "Naujas dokumento turinys".write(to: latestVersionFile, atomically: true, encoding: .utf8)
-        let newerVersionPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "Būtinas sertifikatas. Garantija 36 mėnesiai.")
+        let newerVersionPage = SourcePage(locationType: "row", location: "Eilutė 1",
+                                          text: "Būtinas sertifikatas. Garantija 36 mėnesiai. Pirkimo numeris XYZ-99.")
         let newVersion = try store.importDocument(tenderID: versionTender, sourceURL: latestVersionFile,
                                                    pages: [newerVersionPage], status: .ready)
+        try store.saveSuggestions([
+            FieldSuggestion(key: "pirkimo_numeris", documentID: newVersion.id, pages: [newerVersionPage],
+                            candidates: [SuggestionCandidate(value: "XYZ-99", location: newerVersionPage.location,
+                                                             quote: "Pirkimo numeris XYZ-99.")])
+        ], tenderID: versionTender)
+        let updatedField = try store.fields(forTenderID: versionTender).first { $0.key == "pirkimo_numeris" }
+        guard updatedField?.value == "XYZ-99", updatedField?.status == .suggested else {
+            throw TenderError.unreadable("Nauja lauko versija nebuvo automatiškai atnaujinta.")
+        }
+        let savedChanges = FieldVersionChange.find(fields: store.fields, documents: store.documents,
+                                                    history: store.fieldHistories)
+        guard savedChanges.contains(where: {
+            $0.field.key == "pirkimo_numeris" && $0.previous.value == "ABC-123" && $0.current.value == "XYZ-99"
+                && $0.previous.evidence.documentID == oldVersion.id && $0.current.evidence.documentID == newVersion.id
+        }) else {
+            throw TenderError.unreadable("Išsaugota ankstesnė lauko reikšmė nerodoma versijų palyginime.")
+        }
+        var ambiguousHistory = store.fieldHistories
+        let numberEvidence = Evidence(documentID: oldVersion.id, filename: oldVersion.filename, version: 1,
+                                      location: versionPage.location, quote: "Pirkimo numeris ABC-123.")
+        ambiguousHistory["pirkimo_numeris", default: []].append(
+            FieldHistory(id: "ambiguous", value: "OTHER", status: .suggested,
+                         source: numberEvidence, changedAt: "test"))
+        guard !FieldVersionChange.find(fields: store.fields, documents: store.documents,
+                                       history: ambiguousHistory).contains(where: { $0.field.key == "pirkimo_numeris" }) else {
+            throw TenderError.unreadable("Dviprasmiškos istorijos reikšmės neturi būti automatiškai suporuotos.")
+        }
         try store.saveRequirementSuggestions([
             RequirementCandidate(lot: nil, title: "Garantija 36 mėnesiai",
                                  location: newerVersionPage.location, quote: "Garantija 36 mėnesiai.")

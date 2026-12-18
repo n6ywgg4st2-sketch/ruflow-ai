@@ -61,7 +61,8 @@ struct FieldVersionChange: Identifiable {
     let current: FieldCandidate
     var id: String { "\(field.key):\(previous.evidence.documentID ?? ""):\(current.evidence.documentID ?? "")" }
 
-    static func find(fields: [TenderField], documents: [DocumentRecord]) -> [FieldVersionChange] {
+    static func find(fields: [TenderField], documents: [DocumentRecord],
+                     history: [String: [FieldHistory]] = [:]) -> [FieldVersionChange] {
         var result: [FieldVersionChange] = []
         for versions in Dictionary(grouping: documents, by: \.filename).values {
             let sorted = versions.sorted { $0.version < $1.version }
@@ -72,6 +73,11 @@ struct FieldVersionChange: Identifiable {
                 var candidates = field.candidates
                 if let value = field.value, let source = field.source {
                     candidates.append(FieldCandidate(value: value, evidence: source))
+                }
+                for entry in history[field.key] ?? [] {
+                    if entry.status == .suggested, let value = entry.value, let source = entry.source {
+                        candidates.append(FieldCandidate(value: value, evidence: source))
+                    }
                 }
                 let previous = candidates.filter { $0.evidence.documentID == old.id }
                 let current = candidates.filter { $0.evidence.documentID == new.id }
@@ -572,6 +578,7 @@ enum AppPaths {
 final class TenderStore: ObservableObject {
     @Published private(set) var tenders: [TenderRecord] = []
     @Published private(set) var fields: [TenderField] = []
+    @Published private(set) var fieldHistories: [String: [FieldHistory]] = [:]
     @Published private(set) var documents: [DocumentRecord] = []
     @Published private(set) var materials: [TenderMaterial] = []
     @Published private(set) var materialChangeEvents: [MaterialChangeHistory] = []
@@ -1322,6 +1329,30 @@ final class TenderStore: ObservableObject {
         }
     }
 
+    private func fieldHistories(for tenderID: String) throws -> [String: [FieldHistory]] {
+        let rows = try query("""
+            SELECT field_key,id,value,status,source_json,changed_at FROM field_history
+            WHERE tender_id=\(literal(tenderID)) ORDER BY changed_at DESC;
+            """)
+        var result: [String: [FieldHistory]] = [:]
+        for row in rows {
+            guard let key = row["field_key"], let id = row["id"], let changedAt = row["changed_at"],
+                  let statusValue = row["status"], let status = ReviewStatus(rawValue: statusValue) else {
+                throw TenderError.database("Neteisingas laukų istorijos įrašas.")
+            }
+            let source: Evidence?
+            if let value = row["source_json"] {
+                do { source = try JSONDecoder().decode(Evidence.self, from: Data(value.utf8)) }
+                catch { throw TenderError.database("Nepavyko perskaityti lauko istorijos šaltinio: \(error.localizedDescription)") }
+            } else {
+                source = nil
+            }
+            result[key, default: []].append(FieldHistory(id: id, value: row["value"], status: status,
+                                                        source: source, changedAt: changedAt))
+        }
+        return result
+    }
+
     func acceptCandidate(_ field: TenderField, candidate: FieldCandidate) throws {
         try updateField(
             field,
@@ -2034,9 +2065,11 @@ final class TenderStore: ObservableObject {
         }
         if let selectedTenderID {
             fields = try fields(for: selectedTenderID)
+            fieldHistories = try fieldHistories(for: selectedTenderID)
             documents = try documents(for: selectedTenderID)
         } else {
             fields = []
+            fieldHistories = [:]
             documents = []
             materials = []
             materialChangeEvents = []

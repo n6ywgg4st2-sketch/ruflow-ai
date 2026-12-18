@@ -175,7 +175,10 @@ ištraukimas gali būti nepilnas, tai nėra patvirtinti pakeitimai. Reikalavimų
 tekstas lyginamas taip pat atsargiai: galimi nauji ar nerasti reikalavimai
 rodomi atskirai, bet jų atitikmenys nesuporuojami automatiškai. Terminų
 pasiūlymai rodomi, jei abiejose versijose yra po vieną skirtingą to paties
-lauko reikšmę. Priminimai automatiškai neatnaujinami, o galutinė pasiūlymo
+lauko reikšmę. Ankstesnės automatiškai pakeistų nepatvirtintų laukų reikšmės
+taip pat paimamos iš istorijos; jei vienoje versijoje aptinkamos kelios
+skirtingos reikšmės, pora nerodoma kaip vienareikšmis pakeitimas.
+Priminimai automatiškai neatnaujinami, o galutinė pasiūlymo
 patikra dar neįgyvendinta.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 

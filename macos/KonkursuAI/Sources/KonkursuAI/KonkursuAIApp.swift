@@ -410,7 +410,8 @@ private struct TenderDashboard: View {
             .map(\.before)
         let inventoryChanges = MaterialInventoryChange.find(documents: store.documents, materials: store.materials + historical)
         let requirementChanges = RequirementVersionChange.find(documents: store.documents, requirements: store.requirements)
-        let fieldChanges = FieldVersionChange.find(fields: store.fields, documents: store.documents)
+        let fieldChanges = FieldVersionChange.find(fields: store.fields, documents: store.documents,
+                                                    history: store.fieldHistories)
         return VStack(alignment: .leading, spacing: 8) {
             Text("Pakeitimų centras").font(.headline)
             Text("Lyginamos tik vienareikšmės, pagal dalį ir pozicijos numerį susietos dviejų paskutinių dokumento versijų medžiagos. Galimi pridėjimai ir pašalinimai turi būti patikrinti dokumente: ištraukimas gali būti nepilnas. Sumos – prognozė be PVM, ne patvirtinta sąmata.")
