@@ -742,6 +742,60 @@ final class TenderWorkflowTests: XCTestCase {
         XCTAssertTrue(estimate.missingPriceItems.isEmpty)
     }
 
+    func testQuantityChangeDecisionCanBeReversedWithoutOverwritingLaterEdits() throws {
+        let (store, tenderID, sourceFile, database) = try makeStore()
+        let root = try makeTemporaryDirectory()
+        defer {
+            try? FileManager.default.removeItem(at: sourceFile)
+            try? FileManager.default.removeItem(at: database)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let file = root.appendingPathComponent("kiekiai.csv")
+        let oldPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata 100 m2")
+        let newPage = SourcePage(locationType: "row", location: "Eilutė 1", text: "1 mineralinė vata 150 m2")
+        try oldPage.text.write(to: file, atomically: true, encoding: .utf8)
+        let oldDocument = try store.importDocument(tenderID: tenderID, sourceURL: file, pages: [oldPage], status: .ready)
+        try newPage.text.write(to: file, atomically: true, encoding: .utf8)
+        let newDocument = try store.importDocument(tenderID: tenderID, sourceURL: file, pages: [newPage], status: .ready)
+        var old = TenderMaterial(id: UUID().uuidString, tenderID: tenderID, lot: nil, position: "1",
+            name: "mineralinė vata", specification: "", quantity: "100", unit: "m2", unitCost: 10,
+            currency: "EUR", vatRate: nil, status: .confirmed,
+            source: Evidence(documentID: oldDocument.id, filename: oldDocument.filename, version: 1,
+                             location: oldPage.location, quote: oldPage.text))
+        old.unitSellingPrice = 12
+        let proposed = TenderMaterial(id: UUID().uuidString, tenderID: tenderID, lot: nil, position: "1",
+            name: old.name, specification: "", quantity: "150", unit: "m2", unitCost: nil,
+            currency: nil, vatRate: nil, status: .suggested,
+            source: Evidence(documentID: newDocument.id, filename: newDocument.filename, version: 2,
+                             location: newPage.location, quote: newPage.text))
+        try store.saveMaterials([old], tenderID: tenderID, confirmSellingPrices: true)
+        try store.saveMaterials([proposed], tenderID: tenderID)
+        let change = try XCTUnwrap(MaterialVersionChange.find(documents: store.documents(for: tenderID),
+                                                               materials: store.materials(for: tenderID)).first)
+        try store.rejectMaterialQuantityChange(change)
+        let rejected = try XCTUnwrap(store.materialChangeHistory(tenderID: tenderID).first)
+        XCTAssertEqual(rejected.decision, "rejected")
+        XCTAssertEqual(try store.materials(for: tenderID).first(where: { $0.id == old.id })?.quantity, "100")
+        try store.restoreMaterialQuantityChange(tenderID: tenderID, historyID: rejected.id)
+        try store.acceptMaterialQuantityChange(change)
+        let accepted = try XCTUnwrap(store.materialChangeHistory(tenderID: tenderID).first(where: { $0.decision == "accepted" }))
+        var current = try XCTUnwrap(store.materials(for: tenderID).first)
+        XCTAssertEqual(current.quantity, "150")
+        XCTAssertFalse(current.sellingPriceConfirmed)
+        current.unitCost = 11
+        try store.saveMaterials([current], tenderID: tenderID)
+        XCTAssertThrowsError(try store.restoreMaterialQuantityChange(tenderID: tenderID, historyID: accepted.id))
+        current.unitCost = 10
+        try store.saveMaterials([current], tenderID: tenderID)
+        try store.restoreMaterialQuantityChange(tenderID: tenderID, historyID: accepted.id)
+        let restored = try store.materials(for: tenderID)
+        XCTAssertEqual(restored.first(where: { $0.id == old.id })?.quantity, "100")
+        XCTAssertEqual(restored.first(where: { $0.id == old.id })?.source?.documentID, oldDocument.id)
+        XCTAssertEqual(restored.first(where: { $0.id == old.id })?.sellingPriceConfirmed, false)
+        XCTAssertEqual(restored.first(where: { $0.id == proposed.id })?.status, .suggested)
+        XCTAssertThrowsError(try store.restoreMaterialQuantityChange(tenderID: tenderID, historyID: accepted.id))
+    }
+
     func testMissingMaterialPriceDoesNotProduceFinalEstimate() throws {
         let estimate = try CostCalculator.calculate(CostingInput(
             materials: [EstimateMaterial(id: "m1", name: "Neįkainota medžiaga", quantity: 2, unitCost: nil)],

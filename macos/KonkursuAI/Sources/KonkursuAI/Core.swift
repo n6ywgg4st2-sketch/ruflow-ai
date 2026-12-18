@@ -155,6 +155,7 @@ struct MaterialChangeHistory: Identifiable {
     let proposed: TenderMaterial
     let changedAt: String
     let decision: String
+    let restoredAt: String?
 }
 
 struct TenderRequirement: Codable, Equatable, Identifiable {
@@ -885,7 +886,7 @@ final class TenderStore: ObservableObject {
 
     func materialChangeHistory(tenderID: String) throws -> [MaterialChangeHistory] {
         try query("""
-            SELECT id,before_json,proposal_json,changed_at,decision FROM material_change_history
+            SELECT id,before_json,proposal_json,changed_at,decision,restored_at FROM material_change_history
             WHERE tender_id=\(literal(tenderID)) ORDER BY changed_at DESC,id;
             """).map { row in
             guard let id = row["id"], let before = row["before_json"], let proposed = row["proposal_json"],
@@ -896,8 +897,87 @@ final class TenderStore: ObservableObject {
             return try MaterialChangeHistory(id: id,
                 before: JSONDecoder().decode(TenderMaterial.self, from: Data(before.utf8)),
                 proposed: JSONDecoder().decode(TenderMaterial.self, from: Data(proposed.utf8)),
-                changedAt: changedAt, decision: decision)
+                changedAt: changedAt, decision: decision, restoredAt: row["restored_at"])
         }
+    }
+
+    func restoreMaterialQuantityChange(tenderID: String, historyID: String) throws {
+        try execute("BEGIN IMMEDIATE;")
+        var oldID: String?
+        var newID: String?
+        do {
+            guard let event = try materialChangeHistory(tenderID: tenderID).first(where: { $0.id == historyID }),
+                  event.restoredAt == nil,
+                  event.before.tenderID == tenderID, event.proposed.tenderID == tenderID,
+                  MaterialVersionChange(old: event.before, new: event.proposed).canAcceptQuantity,
+                  let previousSource = event.before.source,
+                  let proposedSource = event.proposed.source,
+                  let proposedDocumentID = proposedSource.documentID else {
+                throw TenderError.invalidInput("Sprendimas jau atšauktas arba jo saugiai atkurti negalima.")
+            }
+            let documents = try documents(for: tenderID)
+            guard let document = documents.first(where: { $0.id == proposedDocumentID && $0.status == .ready }),
+                  document.filename == proposedSource.filename, document.version == proposedSource.version,
+                  documents.filter({ $0.filename == document.filename }).allSatisfy({ $0.version <= document.version })
+            else {
+                throw TenderError.invalidInput("Dokumento versija paseno; sprendimą reikia peržiūrėti iš naujo.")
+            }
+            let current = try materials(for: tenderID)
+            guard let live = current.first(where: { $0.id == event.before.id }) else {
+                throw TenderError.invalidInput("Ankstesnė pozicija nebeegzistuoja.")
+            }
+            var expected = event.before
+            if event.decision == "accepted" {
+                expected.quantity = event.proposed.quantity
+                expected.source = proposedSource
+                expected.sellingPriceConfirmed = live.sellingPriceConfirmed
+                guard live == expected,
+                      try query("SELECT id FROM materials WHERE id=\(literal(event.proposed.id));").isEmpty else {
+                    throw TenderError.invalidInput("Po sprendimo pozicija pasikeitė; automatiškai atkurti negalima.")
+                }
+                let oldSource = String(decoding: try JSONEncoder().encode(previousSource), as: UTF8.self)
+                let newSource = String(decoding: try JSONEncoder().encode(proposedSource), as: UTF8.self)
+                try execute("""
+                    UPDATE materials SET quantity=\(nullableLiteral(event.before.quantity)),source_json=\(literal(oldSource)),
+                                         selling_price_confirmed=0
+                    WHERE id=\(literal(event.before.id)) AND tender_id=\(literal(tenderID));
+                    INSERT INTO materials(id,tender_id,lot,position,name,specification,quantity,unit,status,source_json)
+                    VALUES(\(literal(event.proposed.id)),\(literal(tenderID)),\(nullableLiteral(event.proposed.lot)),
+                           \(nullableLiteral(event.proposed.position)),\(literal(event.proposed.name)),
+                           \(literal(event.proposed.specification)),\(nullableLiteral(event.proposed.quantity)),
+                           \(nullableLiteral(event.proposed.unit)),\(literal(ReviewStatus.suggested.rawValue)),\(literal(newSource)));
+                    """)
+            } else {
+                var rejected = event.proposed
+                rejected.status = .rejected
+                guard live == expected, current.contains(rejected) else {
+                    throw TenderError.invalidInput("Po sprendimo pozicija pasikeitė; automatiškai atkurti negalima.")
+                }
+                try execute("""
+                    UPDATE materials SET status=\(literal(ReviewStatus.suggested.rawValue))
+                    WHERE id=\(literal(rejected.id)) AND tender_id=\(literal(tenderID));
+                    """)
+            }
+            let restored = try materials(for: tenderID)
+            guard MaterialVersionChange.find(documents: documents, materials: restored).contains(where: {
+                $0.old.id == event.before.id && $0.new.id == event.proposed.id
+            }) else {
+                throw TenderError.invalidInput("Pakeitimo susiejimas tapo nevienareikšmis; atkūrimas atšauktas.")
+            }
+            try execute("UPDATE material_change_history SET restored_at=\(literal(now())) WHERE id=\(literal(historyID));")
+            try execute("COMMIT;")
+            oldID = event.before.id
+            newID = event.proposed.id
+        } catch let originalError {
+            do { try execute("ROLLBACK;") }
+            catch {
+                throw TenderError.database("Atkūrimo klaida: \(originalError.localizedDescription); atšaukimo klaida: \(error.localizedDescription)")
+            }
+            throw originalError
+        }
+        if let oldID { clearPriceCandidates(materialID: oldID) }
+        if let newID { clearPriceCandidates(materialID: newID) }
+        try reload()
     }
 
     func requirements(for tenderID: String) throws -> [TenderRequirement] {
@@ -1774,6 +1854,9 @@ final class TenderStore: ObservableObject {
         if !historyColumns.contains("decision") {
             try execute("ALTER TABLE material_change_history ADD COLUMN decision TEXT NOT NULL DEFAULT 'accepted';")
         }
+        if !historyColumns.contains("restored_at") {
+            try execute("ALTER TABLE material_change_history ADD COLUMN restored_at TEXT;")
+        }
         if !materialColumns.contains("unit_selling_price") {
             try execute("ALTER TABLE materials ADD COLUMN unit_selling_price TEXT;")
         }
@@ -1814,6 +1897,9 @@ final class TenderStore: ObservableObject {
         )
         try execute(
             "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(9,\(literal(now())));"
+        )
+        try execute(
+            "INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(10,\(literal(now())));"
         )
     }
 

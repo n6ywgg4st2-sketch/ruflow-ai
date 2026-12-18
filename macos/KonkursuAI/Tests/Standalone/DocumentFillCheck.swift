@@ -363,7 +363,21 @@ struct DocumentFillCheck {
             try store.acceptMaterialQuantityChange(freshChanges[0])
             throw TenderError.unreadable("Atmesto pasiūlymo pasenusi peržiūra neturėjo būti patvirtinta.")
         } catch TenderError.invalidInput { }
-        try store.saveMaterials([newCostMaterial], tenderID: costTender)
+        try store.saveMaterials([duplicate], tenderID: costTender)
+        do {
+            try store.restoreMaterialQuantityChange(tenderID: costTender, historyID: rejectionHistory[0].id)
+            throw TenderError.unreadable("Dviprasmis pasiūlymas neturėjo būti atkurtas.")
+        } catch TenderError.invalidInput { }
+        guard try store.materials(for: costTender).contains(where: { $0.id == newCostMaterial.id && $0.status == .rejected }),
+              try store.materialChangeHistory(tenderID: costTender).first?.restoredAt == nil else {
+            throw TenderError.database("Nepavykęs atkūrimas iš dalies pakeitė duomenis.")
+        }
+        try store.deleteMaterial(duplicate.id)
+        try store.restoreMaterialQuantityChange(tenderID: costTender, historyID: rejectionHistory[0].id)
+        guard try store.materialChangeHistory(tenderID: costTender).first?.restoredAt != nil,
+              try store.materials(for: costTender).contains(freshChanges[0].new) else {
+            throw TenderError.database("Nepavyko grąžinti atmesto pasiūlymo peržiūrai.")
+        }
 
         var injectionDB: OpaquePointer?
         guard sqlite3_open(file("Duomenu_baze.sqlite3").path, &injectionDB) == SQLITE_OK else {
@@ -409,6 +423,28 @@ struct DocumentFillCheck {
         guard confirmedTotal?.net == 1800 else {
             throw TenderError.unreadable("Pakartotinai patvirtinus pardavimo kainą sąmatos suma neatitinka 1800 EUR.")
         }
+        updatedMaterial.unitCost = 11
+        try store.saveMaterials([updatedMaterial], tenderID: costTender)
+        do {
+            try store.restoreMaterialQuantityChange(tenderID: costTender, historyID: acceptedHistory.id)
+            throw TenderError.unreadable("Pasikeitusias sąnaudas turinčios pozicijos atkurti nebuvo galima.")
+        } catch TenderError.invalidInput { }
+        updatedMaterial.unitCost = 10
+        try store.saveMaterials([updatedMaterial], tenderID: costTender, confirmSellingPrices: true)
+        try store.restoreMaterialQuantityChange(tenderID: costTender, historyID: acceptedHistory.id)
+        let restoredItems = try store.materials(for: costTender)
+        guard restoredItems.count == 2,
+              restoredItems.contains(where: {
+                  $0.id == oldCostMaterial.id && $0.quantity == "100"
+                      && $0.source?.documentID == oldCostDocument.id && !$0.sellingPriceConfirmed
+              }), restoredItems.contains(freshChanges[0].new),
+              try store.materialChangeHistory(tenderID: costTender).first(where: { $0.id == acceptedHistory.id })?.restoredAt != nil else {
+            throw TenderError.database("Atkurtas neteisingas kiekis, šaltinis arba patvirtinimo būsena.")
+        }
+        do {
+            try store.restoreMaterialQuantityChange(tenderID: costTender, historyID: acceptedHistory.id)
+            throw TenderError.unreadable("To paties sprendimo negalima atšaukti du kartus.")
+        } catch TenderError.invalidInput { }
         print("GERAI: patvirtintas kiekio pokytis įrašytas atomiškai, istorija išsaugota, o pardavimo kainą reikia patvirtinti iš naujo")
         print("GERAI: versijų peržiūra parodo 1000 → 1500 savikainą ir 1200 → 1800 pardavimo prognozę nepakeisdama patvirtintų duomenų")
         print("GERAI: analizuojama tik naujausia dokumento versija, senas patvirtintas reikalavimas išsaugomas ir pažymimas peržiūrai")

@@ -70,6 +70,7 @@ private struct TenderDashboard: View {
     @State private var selectedEvidence: Evidence?
     @State private var quantityChangeToConfirm: MaterialVersionChange?
     @State private var quantityChangeToReject: MaterialVersionChange?
+    @State private var quantityDecisionToRestore: MaterialChangeHistory?
     @State private var chatQuestion = ""
     @State private var chatAnswer: ChatAnswer?
     @State private var isAsking = false
@@ -87,7 +88,7 @@ private struct TenderDashboard: View {
         store.tenders.first(where: { $0.id == store.selectedTenderID })
     }
 
-    var body: some View {
+    private var mainLayout: some View {
         HStack(spacing: 0) {
             tenderSidebar
                 .frame(minWidth: 220, idealWidth: 255, maxWidth: 300)
@@ -156,6 +157,10 @@ private struct TenderDashboard: View {
         .sheet(item: $taskProposal) { proposal in
             taskProposalSheet(proposal)
         }
+    }
+
+    var body: some View {
+        mainLayout
         .alert("Naujas konkursas", isPresented: $isCreatingTender) {
             TextField("Pirkimo pavadinimas", text: $newTenderTitle)
             Button("Sukurti") { createTender() }
@@ -207,6 +212,21 @@ private struct TenderDashboard: View {
             Button("Atšaukti", role: .cancel) { quantityChangeToReject = nil }
         } message: { change in
             Text("Atmetamas pasiūlytas kiekis \(change.new.quantity ?? "–"). Ankstesnė reikšmė nekeičiama, bet jos šaltinis lieka pasenęs ir jį būtina peržiūrėti.")
+        }
+        .alert("Atšaukti sprendimą?", isPresented: Binding(
+            get: { quantityDecisionToRestore != nil },
+            set: { if !$0 { quantityDecisionToRestore = nil } }
+        ), presenting: quantityDecisionToRestore) { event in
+            Button("Atšaukti sprendimą") {
+                do { try store.restoreMaterialQuantityChange(tenderID: event.before.tenderID, historyID: event.id) }
+                catch { store.setError(error) }
+                quantityDecisionToRestore = nil
+            }
+            Button("Grįžti", role: .cancel) { quantityDecisionToRestore = nil }
+        } message: { event in
+            Text(event.decision == "accepted"
+                 ? "Bus grąžintas ankstesnis kiekis \(event.before.quantity ?? "–") ir naujas pasiūlymas peržiūrai. Pardavimo kainą reikės patvirtinti iš naujo; senas šaltinis liks pasenęs."
+                 : "Atmestas pasiūlymas bus grąžintas peržiūrai. Ankstesnės reikšmės nesikeis.")
         }
         .task {
             workflow.resumePendingDocuments()
@@ -430,9 +450,12 @@ private struct TenderDashboard: View {
                 Text("Sprendimų istorija").font(.subheadline.weight(.medium))
                 ForEach(store.materialChangeEvents) { event in
                     HStack {
-                        Text("\(event.changedAt) · \(event.before.source?.filename ?? "Dokumentas") · pozicija \(event.before.position ?? "–") · \(event.before.quantity ?? "–") → \(event.proposed.quantity ?? "–") · \(event.decision == "accepted" ? "priimta" : "atmesta")")
+                        Text("\(event.changedAt) · \(event.before.source?.filename ?? "Dokumentas") · pozicija \(event.before.position ?? "–") · \(event.before.quantity ?? "–") → \(event.proposed.quantity ?? "–") · \(event.decision == "accepted" ? "priimta" : "atmesta")\(event.restoredAt == nil ? "" : " · sprendimas atšauktas")")
                         if let source = event.proposed.source {
                             Button("Šaltinis") { selectedEvidence = source }
+                        }
+                        if event.restoredAt == nil {
+                            Button("Atšaukti sprendimą…") { quantityDecisionToRestore = event }
                         }
                     }.font(.caption)
                 }

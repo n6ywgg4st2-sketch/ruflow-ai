@@ -164,7 +164,10 @@ kiekio pakeitimą galima priimti atskirai po patvirtinimo: ankstesnė reikšmė
 ir pasiūlymas išsaugomi SQLite istorijoje, o pardavimo kainą reikia patvirtinti
 iš naujo. Pasiūlymą galima atmesti: ankstesnė reikšmė nekeičiama, bet jos
 seną šaltinį vis tiek būtina peržiūrėti. Priėmimas ir atmetimas rodomi
-sprendimų istorijoje. Esami dokumentai automatiškai neatnaujinami. Pridėjimai, šalinimai,
+sprendimų istorijoje. Sprendimą galima atšaukti, tik jei susijusios pozicijos
+vėliau nepakeistos ir dokumento versija tebėra naujausia. Grąžinus ankstesnį
+kiekį, pardavimo kainą reikia vėl patvirtinti, o senas šaltinis lieka pasenęs.
+Esami dokumentai automatiškai neatnaujinami. Pridėjimai, šalinimai,
 terminų poveikis ir galutinė pasiūlymo patikra dar neįgyvendinti.
 Pertraukus programą, būsena parodoma, bet analizė automatiškai nepratęsiama.
 
